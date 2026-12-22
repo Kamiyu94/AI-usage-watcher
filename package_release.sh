@@ -33,11 +33,19 @@ if [[ -f "dist/AppIcon.icns" ]]; then
     cp "dist/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 fi
 
+# Remove Swift debug paths before signing the distribution copy.
+EXECUTABLE="${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
+xcrun strip -S "${EXECUTABLE}"
+if LC_ALL=C grep -aEq '/Users/|/private/var/folders/|/Volumes/' "${EXECUTABLE}"; then
+    echo "Release binary still contains local build paths." >&2
+    exit 1
+fi
+
 codesign --force --deep --sign - "${APP_BUNDLE}"
 codesign --verify --deep --strict "${APP_BUNDLE}"
 
 echo "🗜️ [3/4] 正在產生 ZIP 壓縮包 (${ZIP_OUT})..."
-ditto -c -k --keepParent "${APP_BUNDLE}" "${ZIP_OUT}"
+ditto -c -k --norsrc --noextattr --noacl --keepParent "${APP_BUNDLE}" "${ZIP_OUT}"
 
 echo "💿 [4/4] 正在產生 DMG 安裝映像檔 (${DMG_OUT})..."
 mkdir -p "${STAGING_DIR}"
