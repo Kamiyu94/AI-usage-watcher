@@ -26,6 +26,7 @@ mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 cp "${BIN_PATH}" "${MACOS_DIR}/${APP_NAME}"
 chmod +x "${MACOS_DIR}/${APP_NAME}"
 cp "Info.plist" "${CONTENTS_DIR}/Info.plist"
+cp -R "ProviderIcons" "${APP_BUNDLE}/Contents/Resources/"
 
 # Generate native macOS AppIcon.icns using AppKit + iconutil if not cached yet
 ICON_CACHE="dist/AppIcon.icns"

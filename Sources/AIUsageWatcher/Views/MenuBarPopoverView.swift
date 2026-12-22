@@ -81,7 +81,7 @@ struct MenuBarPopoverView: View {
             // Provider Cards ScrollView
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 9) {
-                    ForEach(store.enabledProviders) { provider in
+                    ForEach(store.displayedProviders) { provider in
                         ProviderCardView(store: store, provider: provider, compactCard: false)
                     }
                 }
@@ -120,7 +120,7 @@ struct MenuBarPopoverView: View {
     }
 
     private var latestUpdateSubtitle: String {
-        let dates = store.enabledProviders.compactMap { store.state(for: $0).lastUpdatedAt }
+        let dates = store.displayedProviders.compactMap { store.state(for: $0).lastUpdatedAt }
         guard let latest = dates.max() else {
             return "支援自動 CLI · 網頁同步 · 手動倒數"
         }

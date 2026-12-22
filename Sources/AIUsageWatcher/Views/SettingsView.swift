@@ -136,9 +136,7 @@ struct ProviderSettingCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Image(systemName: provider.symbolName)
-                    .foregroundColor(provider.brandColor)
-                    .font(.system(size: 15, weight: .semibold))
+                ProviderIcon(provider: provider, size: 18)
 
                 Text(provider.displayName)
                     .font(.system(size: 14, weight: .bold))
@@ -204,7 +202,7 @@ struct ProviderSettingCard: View {
 
             if provider == .gemini {
                 HStack(spacing: 12) {
-                    Toggle("若無獨立 Gemini CLI，自動連動 Antigravity 的 Gemini 額度池", isOn: Binding(
+                    Toggle("Gemini CLI 無法同步時，使用 Antigravity 的 Gemini 額度", isOn: Binding(
                         get: { cfg.linkGeminiFromAntigravity },
                         set: { val in store.updateConfig(for: provider) { $0.linkGeminiFromAntigravity = val } }
                     ))

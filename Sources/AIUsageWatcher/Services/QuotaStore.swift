@@ -68,7 +68,6 @@ final class QuotaStore: ObservableObject {
 
     private var refreshTimer: Timer?
     private var tickTimer: Timer?
-    private var cachedAntigravityGeminiSnapshot: ProviderFetchSnapshot?
 
     private var storageFileURL: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -94,13 +93,40 @@ final class QuotaStore: ObservableObject {
         AIProvider.allCases.filter { configs[$0]?.isEnabled ?? true }
     }
 
+    // Compare bucket identities, never rounded percentages. Keep the AGY card
+    // so the other model groups remain available in the expanded view.
+    var sharesGeminiQuota: Bool {
+        let gem = state(for: .gemini)
+        let agy = state(for: .antigravity)
+        let gemConfig = config(for: .gemini)
+        let agyConfig = config(for: .antigravity)
+        return gemConfig.isEnabled && agyConfig.isEnabled
+            && gemConfig.preferAutoSync && agyConfig.preferAutoSync
+            && gemConfig.linkGeminiFromAntigravity
+            && gem.source == .linkedAGY && agy.source == .autoCLI
+            && gem.lastError == nil && agy.lastError == nil
+            && gem.primaryBucket.id == agy.primaryBucket.id
+            && gem.secondaryBucket?.id == agy.secondaryBucket?.id
+    }
+
+    var displayedProviders: [AIProvider] {
+        sharesGeminiQuota ? enabledProviders.filter { $0 != .gemini } : enabledProviders
+    }
+
+    func quotaTitle(for provider: AIProvider) -> String {
+        if provider == .antigravity && sharesGeminiQuota { return "Gemini + AGY" }
+        if provider == .gemini && state(for: .gemini).source == .linkedAGY { return "Gemini · AGY" }
+        return provider.displayName
+    }
+
     var menuBarSummaryText: String {
-        let active = enabledProviders.compactMap { states[$0] }
+        let active = displayedProviders.compactMap { states[$0] }
         guard !active.isEmpty else { return "AI" }
         // Show the provider with the lowest remaining primary quota so user spots bottlenecks immediately
         if let lowest = active.min(by: { $0.primaryBucket.clampedRemainingPercent < $1.primaryBucket.clampedRemainingPercent }) {
             let pct = Int(round(lowest.primaryBucket.clampedRemainingPercent))
-            return "\(lowest.provider.shortCode) \(pct)%"
+            let code = lowest.provider == .antigravity && sharesGeminiQuota ? "GEM/AGY" : lowest.provider.shortCode
+            return "\(code) \(pct)%"
         }
         return "AI"
     }
@@ -127,12 +153,33 @@ final class QuotaStore: ObservableObject {
         }
         saveToDisk()
 
-        if oldEnabled != cfg.isEnabled {
-            onFloatingStyleChanged?()
+        // A hidden card can hold an older snapshot than its visible counterpart.
+        if !oldEnabled, cfg.isEnabled, cfg.preferAutoSync,
+           provider == .gemini || provider == .antigravity {
+            Task { await refresh(provider: provider) }
         }
     }
 
     // MARK: - Auto Sync Orchestration
+
+    // Share a single CLI response only within one refresh. In particular,
+    // Gemini must fetch fresh data even if the AGY card is hidden.
+    @MainActor
+    private final class RefreshCycle {
+        private var agy: Result<AntigravityCombinedResult, Error>?
+
+        func antigravity() async throws -> AntigravityCombinedResult {
+            if let agy { return try agy.get() }
+            do {
+                let result = try await CLIFetchers.fetchAntigravityUsage()
+                agy = .success(result)
+                return result
+            } catch {
+                agy = .failure(error)
+                throw error
+            }
+        }
+    }
 
     func refreshAll() async {
         guard !isRefreshing else { return }
@@ -145,20 +192,24 @@ final class QuotaStore: ObservableObject {
 
         checkExpiredManualWindows()
 
-        // Run Antigravity first so its Gemini group snapshot is available if Gemini links to AGY
+        let cycle = RefreshCycle()
         if config(for: .antigravity).isEnabled && config(for: .antigravity).preferAutoSync {
-            await refresh(provider: .antigravity, saveAfter: false)
+            await refresh(provider: .antigravity, cycle: cycle, saveAfter: false)
         }
 
         for provider in AIProvider.allCases where provider != .antigravity {
             let cfg = config(for: provider)
             if cfg.isEnabled && cfg.preferAutoSync {
-                await refresh(provider: provider, saveAfter: false)
+                await refresh(provider: provider, cycle: cycle, saveAfter: false)
             }
         }
     }
 
-    func refresh(provider: AIProvider, saveAfter: Bool = true) async {
+    func refresh(provider: AIProvider) async {
+        await refresh(provider: provider, cycle: RefreshCycle(), saveAfter: true)
+    }
+
+    private func refresh(provider: AIProvider, cycle: RefreshCycle, saveAfter: Bool) async {
         refreshingProviders.insert(provider)
         defer {
             refreshingProviders.remove(provider)
@@ -171,7 +222,7 @@ final class QuotaStore: ObservableObject {
         let cfg = config(for: provider)
 
         do {
-            let snapshot = try await fetchAutoSnapshot(for: provider, config: cfg)
+            let snapshot = try await fetchAutoSnapshot(for: provider, config: cfg, cycle: cycle)
             applySnapshot(snapshot)
         } catch {
             var st = state(for: provider)
@@ -183,11 +234,15 @@ final class QuotaStore: ObservableObject {
         }
     }
 
-    private func fetchAutoSnapshot(for provider: AIProvider, config: ProviderConfig) async throws -> ProviderFetchSnapshot {
+    private func fetchAutoSnapshot(for provider: AIProvider, config: ProviderConfig, cycle: RefreshCycle) async throws -> ProviderFetchSnapshot {
         switch provider {
         case .antigravity:
-            let combined = try await CLIFetchers.fetchAntigravityUsage()
-            self.cachedAntigravityGeminiSnapshot = combined.geminiGroupSnapshot
+            let combined = try await cycle.antigravity()
+            let gem = self.config(for: .gemini)
+            if !isRefreshing, gem.isEnabled, gem.preferAutoSync, gem.linkGeminiFromAntigravity,
+               state(for: .gemini).source == .linkedAGY, let linked = combined.geminiGroupSnapshot {
+                applySnapshot(linked)
+            }
             return combined.antigravitySnapshot
 
         case .claude:
@@ -226,11 +281,11 @@ final class QuotaStore: ObservableObject {
                 return try await CLIFetchers.fetchGeminiCLIUsage()
             } catch {
                 if config.linkGeminiFromAntigravity {
-                    if let cached = cachedAntigravityGeminiSnapshot {
-                        return cached
+                    let combined = try await cycle.antigravity()
+                    let agy = self.config(for: .antigravity)
+                    if !isRefreshing, agy.isEnabled, agy.preferAutoSync {
+                        applySnapshot(combined.antigravitySnapshot)
                     }
-                    let combined = try await CLIFetchers.fetchAntigravityUsage()
-                    self.cachedAntigravityGeminiSnapshot = combined.geminiGroupSnapshot
                     if let gem = combined.geminiGroupSnapshot {
                         return gem
                     }

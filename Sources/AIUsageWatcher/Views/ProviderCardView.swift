@@ -20,21 +20,16 @@ struct ProviderCardView: View {
         VStack(alignment: .leading, spacing: compactCard ? 6 : 8) {
             // Header Row
             HStack(spacing: 8) {
-                ZStack {
-                    Circle()
-                        .fill(provider.brandColor.opacity(0.18))
-                        .frame(width: compactCard ? 22 : 26, height: compactCard ? 22 : 26)
-                    Image(systemName: provider.symbolName)
-                        .font(.system(size: compactCard ? 11 : 12, weight: .semibold))
-                        .foregroundColor(provider.brandColor)
-                }
+                QuotaIcon(provider: provider, shared: provider == .antigravity && store.sharesGeminiQuota,
+                          size: compactCard ? 17 : 20)
 
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 5) {
-                        Text(provider.displayName)
+                        Text(store.quotaTitle(for: provider))
                             .font(.system(size: compactCard ? 12 : 13, weight: .semibold))
 
-                        Text(config.planLabel)
+                        Text(provider == .antigravity && store.sharesGeminiQuota ? "共用額度" : config.planLabel)
+                            .lineLimit(1)
                             .font(.system(size: 9.5, weight: .medium))
                             .foregroundColor(.secondary)
                             .padding(.horizontal, 5)

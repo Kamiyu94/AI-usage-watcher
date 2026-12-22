@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 chmod +x "$0" 2>/dev/null || true
 
 APP_NAME="AIUsageWatcher"
-VERSION="1.0.0"
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)"
 STAGING_DIR="dist/dmg_staging"
 APP_BUNDLE="dist/${APP_NAME}.app"
 ZIP_OUT="dist/${APP_NAME}-v${VERSION}-macOS.zip"
@@ -28,6 +28,7 @@ mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
 cp "${BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
 chmod +x "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
 cp "Info.plist" "${APP_BUNDLE}/Contents/Info.plist"
+cp -R "ProviderIcons" "${APP_BUNDLE}/Contents/Resources/"
 
 if [[ -f "dist/AppIcon.icns" ]]; then
     cp "dist/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"

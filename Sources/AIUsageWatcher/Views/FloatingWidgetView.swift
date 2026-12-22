@@ -91,8 +91,24 @@ struct WindowResizeGrip: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
+private struct WidgetContentHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value += nextValue()
+    }
+}
+
+private extension View {
+    func measureWidgetHeight() -> some View {
+        background(GeometryReader { geometry in
+            Color.clear.preference(key: WidgetContentHeight.self, value: geometry.size.height)
+        })
+    }
+}
+
 struct FloatingWidgetView: View {
     @ObservedObject var store: QuotaStore
+    let onContentHeight: (CGFloat) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -141,9 +157,7 @@ struct FloatingWidgetView: View {
 
                 // Compact / Detailed Mode Toggle
                 Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        store.isFloatingCompact.toggle()
-                    }
+                    store.isFloatingCompact.toggle()
                 } label: {
                     Image(systemName: store.isFloatingCompact ? "rectangle.expand.vertical" : "rectangle.compress.vertical")
                         .font(.system(size: 10.5, weight: .semibold))
@@ -199,6 +213,7 @@ struct FloatingWidgetView: View {
             .padding(.top, 7)
             .padding(.bottom, 5)
             .fixedSize(horizontal: false, vertical: true)
+            .measureWidgetHeight()
             .contextMenu {
                 Menu("顯示 / 隱藏 AI 平台") {
                     ForEach(AIProvider.allCases) { provider in
@@ -213,6 +228,9 @@ struct FloatingWidgetView: View {
                     }
                 }
                 Divider()
+                Button("讓視窗符合內容高度") {
+                    FloatingWidgetController.shared.fitContent()
+                }
                 Button("立即同步所有額度") {
                     Task { await store.refreshAll() }
                 }
@@ -228,16 +246,19 @@ struct FloatingWidgetView: View {
                 }
             }
 
-            Divider().opacity(0.45)
+            Divider().opacity(0.45).measureWidgetHeight()
 
             if store.isFloatingCompact {
-                compactStripContent
+                compactStripContent.fixedSize(horizontal: false, vertical: true).measureWidgetHeight()
                 Spacer(minLength: 0)
             } else {
                 detailedListContent
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onPreferenceChange(WidgetContentHeight.self) { height in
+            if height > 0 { onContentHeight(ceil(height)) }
+        }
         .overlay(alignment: .bottomTrailing) {
             ZStack(alignment: .bottomTrailing) {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -264,7 +285,7 @@ struct FloatingWidgetView: View {
 
     private var compactStripContent: some View {
         HStack(spacing: 8) {
-            ForEach(store.enabledProviders) { provider in
+            ForEach(store.displayedProviders) { provider in
                 let st = store.state(for: provider)
                 let unconnected = st.isUnconnectedDefault && provider.supportsWebSessionSync
                 let pct = unconnected ? 0.0 : st.primaryBucket.clampedRemainingPercent
@@ -298,9 +319,7 @@ struct FloatingWidgetView: View {
                                 .foregroundColor(unconnected ? .orange : .primary)
                         }
 
-                        Text(provider.shortCode)
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundColor(provider.brandColor)
+                        QuotaIcon(provider: provider, shared: provider == .antigravity && store.sharesGeminiQuota, size: 13)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
@@ -309,8 +328,8 @@ struct FloatingWidgetView: View {
                 }
                 .buttonStyle(.plain)
                 .help(unconnected
-                      ? "\(provider.displayName): 尚未串接（點此綁定帳號）"
-                      : "\(provider.displayName): 剩餘 \(st.primaryBucket.formattedRemainingText)（點擊\(isAuto ? "重新同步" : "記 1 次")）")
+                      ? "\(store.quotaTitle(for: provider)): 尚未串接（點此綁定帳號）"
+                      : "\(store.quotaTitle(for: provider)): 剩餘 \(st.primaryBucket.formattedRemainingText)（點擊\(isAuto ? "重新同步" : "記 1 次")）")
             }
         }
         .padding(.horizontal, 10)
@@ -321,7 +340,7 @@ struct FloatingWidgetView: View {
 
     private var cardsStack: some View {
         VStack(spacing: 7) {
-            ForEach(store.enabledProviders) { provider in
+            ForEach(store.displayedProviders) { provider in
                 FloatingProviderRow(store: store, provider: provider)
             }
         }
@@ -330,13 +349,13 @@ struct FloatingWidgetView: View {
 
     private var detailedListContent: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            cardsStack
+            cardsStack.measureWidgetHeight()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var overallHealthColor: Color {
-        let minPct = store.enabledProviders
+        let minPct = store.displayedProviders
             .map { store.state(for: $0).primaryBucket.clampedRemainingPercent }
             .min() ?? 100.0
         return QuotaFormatters.statusColor(forRemainingPercent: minPct)
@@ -352,13 +371,14 @@ struct FloatingProviderRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                Image(systemName: provider.symbolName)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(provider.brandColor)
-                    .frame(width: 16)
+                QuotaIcon(provider: provider, shared: provider == .antigravity && store.sharesGeminiQuota, size: 15)
 
-                Text(provider.displayName)
+                Text(store.quotaTitle(for: provider))
                     .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                    .help(state.source == .linkedAGY || (provider == .antigravity && store.sharesGeminiQuota)
+                          ? "Gemini 額度來自 Antigravity（AGY）" : provider.displayName)
 
                 if let countdown = QuotaFormatters.countdownString(to: state.primaryBucket.resetAt, now: store.now) {
                     Text(countdown)

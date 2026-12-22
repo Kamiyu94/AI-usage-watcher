@@ -11,8 +11,7 @@ final class FloatingWidgetController: NSObject, NSWindowDelegate {
     static let shared = FloatingWidgetController()
 
     private var panel: FloatingWidgetPanel?
-    private var lastAppliedCompactMode: Bool?
-    private var lastEnabledCount: Int?
+    private var contentHeight: CGFloat = 0
 
     private override init() {
         super.init()
@@ -55,7 +54,7 @@ final class FloatingWidgetController: NSObject, NSWindowDelegate {
         guard !screens.isEmpty else { return }
 
         let frame = panel.frame
-        let isValidSize = frame.width >= 260 && frame.height >= 70
+        let isValidSize = frame.width >= 240 && frame.height >= 70
         let intersectsAnyScreen = screens.contains { screen in
             screen.visibleFrame.intersects(frame.insetBy(dx: 40, dy: 20))
         }
@@ -64,7 +63,7 @@ final class FloatingWidgetController: NSObject, NSWindowDelegate {
             if let mainScreen = NSScreen.main ?? screens.first {
                 let vis = mainScreen.visibleFrame
                 let w = max(320, frame.width)
-                let h = max(380, frame.height)
+                let h = max(82, frame.height)
                 let resetRect = NSRect(
                     x: vis.maxX - w - 24,
                     y: vis.maxY - h - 24,
@@ -85,28 +84,20 @@ final class FloatingWidgetController: NSObject, NSWindowDelegate {
         panel.level = store.isFloatingPinned ? .floating : .normal
         panel.isFloatingPanel = store.isFloatingPinned
         panel.alphaValue = CGFloat(max(0.35, min(1.0, store.floatingOpacity)))
+    }
 
-        // Only auto-snap window size when toggling Compact mode or enabling/disabling AI providers,
-        // so user's manual window resizing is preserved.
-        let currentEnabledCount = store.enabledProviders.count
-        let compactChanged = (lastAppliedCompactMode != nil && lastAppliedCompactMode != store.isFloatingCompact)
-        let countChanged = (lastEnabledCount != nil && lastEnabledCount != currentEnabledCount)
-
-        if compactChanged || countChanged {
-            let enabledCount = CGFloat(max(1, currentEnabledCount))
-            let targetWidth: CGFloat = store.isFloatingCompact ? max(300, panel.frame.width) : max(300, panel.frame.width)
-            let targetHeight: CGFloat = store.isFloatingCompact
-                ? 86
-                : min(560, 52 + enabledCount * 74)
-
-            var frame = panel.frame
-            let oldTop = frame.maxY
-            frame.size = NSSize(width: targetWidth, height: targetHeight)
-            frame.origin.y = oldTop - targetHeight
-            panel.setFrame(frame, display: true, animate: true)
-        }
-        lastAppliedCompactMode = store.isFloatingCompact
-        lastEnabledCount = currentEnabledCount
+    // Measure the full stack inside the scroll view, independent of its viewport.
+    // Keep the top edge and width fixed. Manual resizing remains possible.
+    func fitContent() {
+        guard let panel, contentHeight > 0, !panel.inLiveResize else { return }
+        let visible = (panel.screen ?? NSScreen.main)?.visibleFrame
+        let limit = min(panel.maxSize.height, visible?.height ?? panel.maxSize.height)
+        var frame = panel.frame
+        let target = max(panel.minSize.height, min(contentHeight, limit))
+        guard abs(frame.height - target) >= 0.5 else { return }
+        frame.origin.y = max(visible?.minY ?? -CGFloat.infinity, frame.maxY - target)
+        frame.size.height = target
+        panel.setFrame(frame, display: true)
     }
 
     private func createPanel(store: QuotaStore) {
@@ -155,8 +146,15 @@ final class FloatingWidgetController: NSObject, NSWindowDelegate {
         // Bump autosave key to V3 to reset the stretched frame from the previous run
         p.setFrameAutosaveName("AIUsageWatcherWidgetV3")
 
-        let rootView = FloatingWidgetView(store: store)
-        let hostingView = NSHostingView(rootView: rootView)
+        let rootView = FloatingWidgetView(store: store) { [weak self] height in
+            DispatchQueue.main.async {
+                guard let self, self.contentHeight != height else { return }
+                self.contentHeight = height
+                self.fitContent()
+            }
+        }
+        // The panel uses its own toolbar in a full-size content view.
+        let hostingView = NSHostingView(rootView: rootView.ignoresSafeArea(.container, edges: .top))
         // Clear default .standardBounds sizingOptions so SwiftUI intrinsic/max size constraints
         // don't lock the NSWindow against free user resizing!
         hostingView.sizingOptions = []
@@ -164,8 +162,6 @@ final class FloatingWidgetController: NSObject, NSWindowDelegate {
         hostingView.autoresizingMask = [.width, .height]
         p.contentView = hostingView
 
-        self.lastAppliedCompactMode = store.isFloatingCompact
-        self.lastEnabledCount = store.enabledProviders.count
         self.panel = p
     }
 
