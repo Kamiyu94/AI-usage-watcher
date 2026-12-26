@@ -7,28 +7,30 @@ final class CardExpandState: ObservableObject {
 
 struct ProviderCardView: View {
     @ObservedObject var store: QuotaStore
-    let provider: AIProvider
+    let account: AccountID
+    private var provider: AIProvider { account.provider }
     var compactCard: Bool = false
 
     @StateObject private var expandState = CardExpandState()
 
-    private var config: ProviderConfig { store.config(for: provider) }
-    private var state: ProviderQuotaState { store.state(for: provider) }
-    private var isProviderRefreshing: Bool { store.refreshingProviders.contains(provider) }
+    private var config: ProviderConfig { store.config(for: account) }
+    private var state: ProviderQuotaState { store.state(for: account) }
+    private var isProviderRefreshing: Bool { store.refreshingProviders.contains(account) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: compactCard ? 6 : 8) {
             // Header Row
             HStack(spacing: 8) {
-                QuotaIcon(provider: provider, shared: provider == .antigravity && store.sharesGeminiQuota,
+                QuotaIcon(provider: provider, shared: account == .antigravity && store.sharesGeminiQuota,
                           size: compactCard ? 17 : 20)
 
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 5) {
-                        Text(store.quotaTitle(for: provider))
+                        Text(store.quotaTitle(for: account))
+                            .lineLimit(1).layoutPriority(1)
                             .font(.system(size: compactCard ? 12 : 13, weight: .semibold))
 
-                        Text(provider == .antigravity && store.sharesGeminiQuota ? "共用額度" : config.planLabel)
+                        Text(account == .antigravity && store.sharesGeminiQuota ? "共用額度" : config.planLabel)
                             .lineLimit(1)
                             .font(.system(size: 9.5, weight: .medium))
                             .foregroundColor(.secondary)
@@ -42,9 +44,9 @@ struct ProviderCardView: View {
                 Spacer(minLength: 4)
 
                 // Source Badge or Connect Button
-                if state.isUnconnectedDefault && provider.supportsWebSessionSync {
+                if store.needsLogin(account) && (provider.supportsWebSessionSync || !account.isPrimary) {
                     Button {
-                        WebLoginWindowController.shared.openLogin(for: provider)
+                        store.login(account)
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "link.badge.plus")
@@ -63,10 +65,10 @@ struct ProviderCardView: View {
                     HStack(spacing: 3) {
                         Image(systemName: state.source.badgeIcon)
                             .font(.system(size: 8.5))
-                        Text(state.source.rawValue)
+                        Text(state.lastError == nil ? state.source.rawValue : state.historicalLabel)
                             .font(.system(size: 9.5, weight: .medium))
                     }
-                    .foregroundColor(.secondary)
+                    .foregroundColor(state.lastError == nil ? .secondary : .orange)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Color.primary.opacity(0.05))
@@ -76,7 +78,7 @@ struct ProviderCardView: View {
                 // Quick manual usage button (only shown when user disables auto-sync for pure manual counting)
                 if !config.preferAutoSync {
                     Button {
-                        store.incrementManualUsage(for: provider, delta: 1)
+                        store.incrementManualUsage(for: account, delta: 1)
                     } label: {
                         Text("記1次")
                             .font(.system(size: 9.5, weight: .bold, design: .rounded))
@@ -105,9 +107,9 @@ struct ProviderCardView: View {
             }
 
             // Primary Quota Bar
-            if state.isUnconnectedDefault && provider.supportsWebSessionSync {
+            if store.needsLogin(account) && (provider.supportsWebSessionSync || !account.isPrimary) {
                 HStack {
-                    Text("尚未綁定帳號（目前尚未讀取到真實額度）")
+                    Text(state.lastError ?? "尚未登入，請點上方按鈕連線")
                         .font(.system(size: 10.5))
                         .foregroundColor(.orange)
                     Spacer()
@@ -158,7 +160,7 @@ struct ProviderCardView: View {
                             value: Binding(
                                 get: { state.primaryBucket.clampedRemainingPercent },
                                 set: { newVal in
-                                    store.setManualRemainingPercent(for: provider, remainingPercent: newVal)
+                                    store.setManualRemainingPercent(for: account, remainingPercent: newVal)
                                 }
                             ),
                             in: 0...100,
@@ -174,7 +176,7 @@ struct ProviderCardView: View {
                     // Action Buttons Row
                     HStack(spacing: 6) {
                         Button {
-                            store.incrementManualUsage(for: provider, delta: -1)
+                            store.incrementManualUsage(for: account, delta: -1)
                         } label: {
                             Label("-1", systemImage: "minus.circle")
                                 .font(.system(size: 10.5))
@@ -182,7 +184,7 @@ struct ProviderCardView: View {
                         .controlSize(.small)
 
                         Button {
-                            store.setManualRemainingPercent(for: provider, remainingPercent: 0)
+                            store.setManualRemainingPercent(for: account, remainingPercent: 0)
                         } label: {
                             Label("設為已滿", systemImage: "hourglass.bottomhalf.filled")
                                 .font(.system(size: 10.5))
@@ -191,7 +193,7 @@ struct ProviderCardView: View {
                         .help("額度用盡時點此，立即設為 0% 並啟動重置倒數計時")
 
                         Button {
-                            store.resetManualQuota(for: provider)
+                            store.resetManualQuota(for: account)
                         } label: {
                             Label("重置 100%", systemImage: "arrow.counterclockwise")
                                 .font(.system(size: 10.5))
@@ -200,9 +202,9 @@ struct ProviderCardView: View {
 
                         Spacer()
 
-                        if provider.supportsWebSessionSync {
+                        if provider.supportsWebSessionSync || !account.isPrimary {
                             Button {
-                                WebLoginWindowController.shared.openLogin(for: provider)
+                                store.login(account)
                             } label: {
                                 Label("網頁登入", systemImage: "person.badge.key")
                                     .font(.system(size: 10.5))
@@ -211,7 +213,7 @@ struct ProviderCardView: View {
                         }
 
                         Button {
-                            Task { await store.refresh(provider: provider) }
+                            Task { await store.refresh(provider: account) }
                         } label: {
                             if isProviderRefreshing {
                                 ProgressView().controlSize(.mini)
@@ -233,7 +235,7 @@ struct ProviderCardView: View {
                         .help("在瀏覽器開啟 \(provider.displayName) 用量頁面")
                     }
 
-                    if let note = state.statusNote, !note.isEmpty {
+                    if state.lastError == nil, let note = state.statusNote, !note.isEmpty {
                         Text(note)
                             .font(.system(size: 10))
                             .foregroundColor(.secondary)

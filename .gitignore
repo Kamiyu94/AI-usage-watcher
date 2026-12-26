@@ -4,3 +4,5 @@
 dist/
 *.xcuserdata
 *.xcodeproj
+quota_state_v*.json
+Profiles/

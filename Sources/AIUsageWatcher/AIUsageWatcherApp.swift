@@ -16,6 +16,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             FloatingWidgetController.shared.setupBindings(with: store)
             if forceShowWidget {
                 FloatingWidgetController.shared.show(store: store)
+                if CommandLine.arguments.contains("--vertical") {
+                    FloatingWidgetController.shared.setVertical(true)
+                }
             }
         }
     }

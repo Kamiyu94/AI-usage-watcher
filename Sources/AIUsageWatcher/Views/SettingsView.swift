@@ -14,7 +14,7 @@ struct SettingsView: View {
 
             providersTab
                 .tabItem {
-                    Label("各 AI 額度設定", systemImage: "slider.horizontal.3")
+                    Label("帳號與額度", systemImage: "slider.horizontal.3")
                 }
 
             diagnosticsTab
@@ -23,20 +23,24 @@ struct SettingsView: View {
                 }
         }
         .padding(16)
-        .frame(minWidth: 620, minHeight: 520)
+        .frame(minWidth: 740, minHeight: 520)
+        .disabled(store.readOnly)
+        .safeAreaInset(edge: .top) {
+            if let error = store.storageError { Text(error).foregroundColor(.orange).padding(8) }
+        }
     }
 
     // MARK: - Tab 1: General & Appearance
 
     private var generalTab: some View {
         Form {
-            Section("要顯示的 AI 平台（可依個人使用的服務自由開關）") {
+            Section("預設帳號顯示（其他帳號請到「帳號與額度」調整）") {
                 HStack(spacing: 10) {
                     ForEach(AIProvider.allCases) { provider in
-                        let isOn = store.config(for: provider).isEnabled
+                        let isOn = store.config(for: AccountID(provider)).isEnabled
                         Button {
                             if isOn && store.enabledProviders.count <= 1 { return }
-                            store.updateConfig(for: provider) { $0.isEnabled.toggle() }
+                            store.updateConfig(for: AccountID(provider)) { $0.isEnabled.toggle() }
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
@@ -56,6 +60,7 @@ struct SettingsView: View {
             }
 
             Section("桌面懸浮小視窗") {
+                Toggle("同平台剩餘額度由高到低", isOn: $store.sortByRemaining)
                 Toggle("顯示桌面懸浮小視窗", isOn: $store.isFloatingWidgetVisible)
                 Toggle("釘選在所有視窗最上層 (Always on Top)", isOn: $store.isFloatingPinned)
                 Toggle("使用精簡圓環橫條模式", isOn: $store.isFloatingCompact)
@@ -110,14 +115,7 @@ struct SettingsView: View {
     // MARK: - Tab 2: Per-Provider Configuration
 
     private var providersTab: some View {
-        ScrollView {
-            VStack(spacing: 14) {
-                ForEach(AIProvider.allCases) { provider in
-                    ProviderSettingCard(store: store, provider: provider)
-                }
-            }
-            .padding(8)
-        }
+        AccountSettings(store: store)
     }
 
     // MARK: - Tab 3: Diagnostics & Web Login
@@ -127,11 +125,107 @@ struct SettingsView: View {
     }
 }
 
+final class AccountSelection: ObservableObject {
+    @Published var selected: AccountID? = .claude
+    @Published var confirming = false
+}
+
+struct AccountSettings: View {
+    @ObservedObject var store: QuotaStore
+    @StateObject private var selection = AccountSelection()
+
+    var body: some View {
+        HStack(spacing: 14) {
+            VStack(spacing: 8) {
+                List(selection: $selection.selected) {
+                    ForEach(AIProvider.allCases) { platform in
+                        Section(platform.displayName) {
+                            ForEach(store.accounts.filter { $0.provider == platform }) { key in
+                                HStack(spacing: 7) {
+                                    ProviderIcon(provider: platform, size: 14)
+                                    Text(store.alias(key).isEmpty ? "預設" : store.alias(key)).lineLimit(1)
+                                    Spacer()
+                                    if !store.config(for: key).isEnabled {
+                                        Image(systemName: "eye.slash").font(.caption)
+                                    }
+                                }.tag(key)
+                            }
+                        }
+                    }
+                }.listStyle(.sidebar)
+                Menu {
+                    ForEach(AIProvider.allCases) { provider in
+                        Button(provider.displayName) { selection.selected = store.addAccount(provider) }
+                    }
+                } label: { Label("新增帳號", systemImage: "plus") }
+            }.frame(width: 172)
+            if let key = selection.selected, store.records[key] != nil {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack {
+                            Text("帳號名稱").font(.headline)
+                            TextField("例如：工作、開發、個人", text: Binding(
+                                get: { store.records[key]?.name ?? "" },
+                                set: { store.rename(key, to: $0) }
+                            )).textFieldStyle(.roundedBorder)
+                            if key.isPrimary {
+                                Text("預設帳號").foregroundStyle(.secondary)
+                            } else {
+                                Button(role: .destructive) { selection.confirming = true } label: {
+                                    Image(systemName: "trash")
+                                }.disabled(store.signingIn.contains(key) || store.refreshingProviders.contains(key))
+                                .help("移除此帳號")
+                                .alert("移除「\(store.quotaTitle(for: key))」？", isPresented: $selection.confirming) {
+                                    Button("取消", role: .cancel) {}
+                                    Button("移除", role: .destructive) {
+                                        selection.selected = AccountID(key.provider)
+                                        store.removeAccount(key)
+                                    }
+                                } message: { Text("這會清除此帳號在本機的登入與額度資料。其他帳號不受影響。") }
+                            }
+                        }
+                        ProviderSettingCard(store: store, account: key)
+                        let state = store.state(for: key)
+                        HStack {
+                            Text(store.needsLogin(key) ? "尚未同步" : state.source.rawValue + " · " + state.primaryBucket.formattedRemainingText)
+                                .font(.callout).monospacedDigit()
+                            Spacer()
+                            Button("立即同步") { Task { await store.refresh(provider: key) } }
+                                .disabled(!store.config(for: key).preferAutoSync || store.refreshingProviders.contains(key) || store.signingIn.contains(key))
+                        }
+                        if let error = state.lastError { Text(error).font(.caption).foregroundColor(.orange) }
+                        if key.isPrimary && key.provider.supportsWebSessionSync {
+                            Toggle("只使用內建網頁登入，不自動切回本機 CLI", isOn: Binding(
+                                get: { store.records[key]?.webOnly == true },
+                                set: { store.useWebOnly(key, $0) }
+                            ))
+                        } else if !key.isPrimary {
+                            Text(key.provider.supportsWebSessionSync
+                                 ? "此帳號使用獨立的內建瀏覽器。請核對登入身分，不會改用預設帳號。"
+                                 : "使用獨立的 agy 登入目錄。請在瀏覽器選擇對應的 Google 帳號。Gemini 卡片只顯示此帳號的 Gemini 群組。")
+                                .font(.caption).foregroundStyle(.secondary)
+                            if #unavailable(macOS 14) {
+                                if key.provider.supportsWebSessionSync {
+                                    Text("macOS 13 的額外網頁帳號需在每次重啟後重新登入。").font(.caption)
+                                }
+                            }
+                        }
+                        Toggle("同平台剩餘額度由高到低", isOn: $store.sortByRemaining)
+                    }.padding(8)
+                }.id(key)
+            } else {
+                Text("選擇左側帳號或新增帳號").foregroundStyle(.secondary).frame(maxWidth: .infinity)
+            }
+        }
+    }
+}
+
 struct ProviderSettingCard: View {
     @ObservedObject var store: QuotaStore
-    let provider: AIProvider
+    let account: AccountID
+    private var provider: AIProvider { account.provider }
 
-    private var cfg: ProviderConfig { store.config(for: provider) }
+    private var cfg: ProviderConfig { store.config(for: account) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -143,18 +237,19 @@ struct ProviderSettingCard: View {
 
                 Spacer()
 
-                if provider.supportsWebSessionSync {
+                if provider.supportsWebSessionSync || !account.isPrimary {
                     Button {
-                        WebLoginWindowController.shared.openLogin(for: provider)
+                        store.login(account)
                     } label: {
-                        Label("登入網頁同步", systemImage: "globe")
+                        Label(store.signingIn.contains(account) ? "等待登入…" : (provider.supportsWebSessionSync ? "登入帳號" : "Google 登入"), systemImage: "globe")
                     }
                     .controlSize(.small)
+                    .disabled(store.signingIn.contains(account) || store.refreshingProviders.contains(account))
                 }
 
                 Toggle("啟用顯示", isOn: Binding(
                     get: { cfg.isEnabled },
-                    set: { val in store.updateConfig(for: provider) { $0.isEnabled = val } }
+                    set: { val in store.updateConfig(for: account) { $0.isEnabled = val } }
                 ))
                 .toggleStyle(.switch)
                 .controlSize(.small)
@@ -169,7 +264,7 @@ struct ProviderSettingCard: View {
                         .foregroundColor(.secondary)
                     TextField("方案名稱", text: Binding(
                         get: { cfg.planLabel },
-                        set: { val in store.updateConfig(for: provider) { $0.planLabel = val } }
+                        set: { val in store.updateConfig(for: account) { $0.planLabel = val } }
                     ))
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 130)
@@ -177,7 +272,7 @@ struct ProviderSettingCard: View {
 
                 Toggle("優先嘗試自動同步", isOn: Binding(
                     get: { cfg.preferAutoSync },
-                    set: { val in store.updateConfig(for: provider) { $0.preferAutoSync = val } }
+                    set: { val in store.updateConfig(for: account) { $0.preferAutoSync = val } }
                 ))
                 .font(.system(size: 12))
             }
@@ -185,7 +280,7 @@ struct ProviderSettingCard: View {
             HStack(spacing: 16) {
                 Stepper(value: Binding(
                     get: { cfg.manualMaxCount },
-                    set: { val in store.updateConfig(for: provider) { $0.manualMaxCount = max(1, val) } }
+                    set: { val in store.updateConfig(for: account) { $0.manualMaxCount = max(1, val) } }
                 ), in: 1...5000, step: 5) {
                     Text("手動額度上限：\(cfg.manualMaxCount) 次")
                         .font(.system(size: 12))
@@ -193,31 +288,31 @@ struct ProviderSettingCard: View {
 
                 Stepper(value: Binding(
                     get: { cfg.manualWindowHours },
-                    set: { val in store.updateConfig(for: provider) { $0.manualWindowHours = max(0.5, val) } }
+                    set: { val in store.updateConfig(for: account) { $0.manualWindowHours = max(0.5, val) } }
                 ), in: 0.5...168.0, step: 1.0) {
                     Text("重置週期：\(String(format: "%.1f", cfg.manualWindowHours)) 小時")
                         .font(.system(size: 12))
                 }
             }
 
-            if provider == .gemini {
+            if account == .gemini {
                 HStack(spacing: 12) {
                     Toggle("Gemini CLI 無法同步時，使用 Antigravity 的 Gemini 額度", isOn: Binding(
                         get: { cfg.linkGeminiFromAntigravity },
-                        set: { val in store.updateConfig(for: provider) { $0.linkGeminiFromAntigravity = val } }
+                        set: { val in store.updateConfig(for: account) { $0.linkGeminiFromAntigravity = val } }
                     ))
                     .font(.system(size: 11.5))
 
                     Spacer()
 
                     Button("套用 AI Studio 500 RPD 預設") {
-                        store.updateConfig(for: .gemini) {
+                        store.updateConfig(for: account) {
                             $0.planLabel = "AI Studio 500 RPD"
                             $0.preferAutoSync = false
                             $0.manualMaxCount = 500
                             $0.manualWindowHours = 24.0
                         }
-                        store.resetManualQuota(for: .gemini)
+                        store.resetManualQuota(for: account)
                     }
                     .controlSize(.small)
                 }
@@ -231,23 +326,23 @@ struct ProviderSettingCard: View {
 
                     TextField("例如 grok-3 或 grok-4", text: Binding(
                         get: { cfg.grokModelName },
-                        set: { val in store.updateConfig(for: .grok) { $0.grokModelName = val } }
+                        set: { val in store.updateConfig(for: account) { $0.grokModelName = val } }
                     ))
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 140)
 
                     Button("grok-4") {
-                        store.updateConfig(for: .grok) { $0.grokModelName = "grok-4" }
+                        store.updateConfig(for: account) { $0.grokModelName = "grok-4" }
                     }
                     .controlSize(.mini)
 
                     Button("grok-4-heavy") {
-                        store.updateConfig(for: .grok) { $0.grokModelName = "grok-4-heavy" }
+                        store.updateConfig(for: account) { $0.grokModelName = "grok-4-heavy" }
                     }
                     .controlSize(.mini)
 
                     Button("grok-3") {
-                        store.updateConfig(for: .grok) { $0.grokModelName = "grok-3" }
+                        store.updateConfig(for: account) { $0.grokModelName = "grok-3" }
                     }
                     .controlSize(.mini)
                 }
@@ -345,7 +440,7 @@ struct DiagnosticStatusView: View {
                 .padding(6)
             }
 
-            GroupBox("內建 WebKit 網頁登入狀態 (免讀取外部瀏覽器加密資料庫)") {
+            GroupBox("預設帳號的內建網頁登入狀態") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(vm.webCookieSummary)
                         .font(.system(size: 12))
@@ -353,7 +448,7 @@ struct DiagnosticStatusView: View {
                     HStack(spacing: 10) {
                         ForEach([AIProvider.claude, .chatgpt, .grok]) { provider in
                             Button {
-                                WebLoginWindowController.shared.openLogin(for: provider)
+                                store.login(AccountID(provider))
                             } label: {
                                 Label("登入 \(provider.displayName)", systemImage: "person.crop.circle.badge.checkmark")
                             }
@@ -367,12 +462,12 @@ struct DiagnosticStatusView: View {
             GroupBox("目前各 AI 最新同步回報") {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(AIProvider.allCases) { p in
+                        ForEach(store.accounts) { p in
                             let st = store.state(for: p)
                             HStack(alignment: .top) {
-                                Text(p.displayName)
+                                Text(store.quotaTitle(for: p))
                                     .font(.system(size: 11.5, weight: .semibold))
-                                    .frame(width: 86, alignment: .leading)
+                                    .frame(width: 145, alignment: .leading)
                                 Text("[\(st.source.rawValue)] \(st.primaryBucket.formattedRemainingText)")
                                     .font(.system(size: 11.5, design: .monospaced))
                                 Spacer()

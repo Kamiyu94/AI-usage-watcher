@@ -32,7 +32,7 @@ enum CLIFetchers {
     static func runCommand(
         executableURL: URL,
         arguments: [String],
-        timeoutSeconds: TimeInterval = 8.0
+        timeoutSeconds: TimeInterval = 8.0, profileHome: URL? = nil
     ) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -55,12 +55,20 @@ enum CLIFetchers {
                 ]
                 let existingPath = env["PATH"] ?? ""
                 env["PATH"] = (extraPaths + [existingPath]).filter { !$0.isEmpty }.joined(separator: ":")
+                if let profileHome {
+                    // An added Google account never inherits ambient API keys or the default CLI home.
+                    env = ["PATH": env["PATH"]!, "HOME": profileHome.path,
+                           "AGY_CLI_HOME": profileHome.appendingPathComponent(".gemini/antigravity-cli").path,
+                           "LANG": "en_US.UTF-8"]
+                    process.currentDirectoryURL = profileHome
+                    process.standardInput = FileHandle.nullDevice
+                }
                 process.environment = env
 
                 let stdoutPipe = Pipe()
                 let stderrPipe = Pipe()
                 process.standardOutput = stdoutPipe
-                process.standardError = stderrPipe
+                process.standardError = profileHome == nil ? stderrPipe : FileHandle.nullDevice
 
                 let lock = NSLock()
                 var didResume = false
@@ -88,14 +96,14 @@ enum CLIFetchers {
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutWorkItem)
 
                 let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                let errData = profileHome == nil ? stderrPipe.fileHandleForReading.readDataToEndOfFile() : Data()
                 process.waitUntilExit()
                 timeoutWorkItem.cancel()
 
                 let outStr = String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let errStr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
-                if process.terminationStatus == 0 || !outStr.isEmpty {
+                if process.terminationStatus == 0 || (profileHome == nil && !outStr.isEmpty) {
                     resumeOnce(.success(outStr))
                 } else {
                     let msg = errStr.isEmpty ? "Exit code \(process.terminationStatus)" : errStr
@@ -126,7 +134,24 @@ enum CLIFetchers {
         return nil
     }
 
-    static func fetchAntigravityUsage() async throws -> AntigravityCombinedResult {
+    static func loginGoogleProfile(_ home: URL) async throws {
+        guard let exe = findAgyExecutable() else { throw FetchError.binaryNotFound("請先安裝 agy") }
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        _ = try await runCommand(executableURL: exe, arguments: ["login"], timeoutSeconds: 180, profileHome: home)
+    }
+
+    static func fetchAntigravityUsage(profileHome: URL? = nil) async throws -> AntigravityCombinedResult {
+        if let profileHome {
+            guard let exe = findAgyExecutable(), FileManager.default.fileExists(atPath: profileHome.path) else {
+                throw FetchError.notAuthenticated("請使用此帳號的 Google 登入")
+            }
+            do {
+                _ = try await runCommand(executableURL: exe, arguments: ["login", "--status"], profileHome: profileHome)
+            } catch {
+                throw FetchError.notAuthenticated("此帳號尚未登入或授權已過期")
+            }
+        }
         let exeURL: URL
         let args: [String]
         if let found = findAgyExecutable() {
@@ -140,7 +165,7 @@ enum CLIFetchers {
 
         let rawOutput: String
         do {
-            rawOutput = try await runCommand(executableURL: exeURL, arguments: args, timeoutSeconds: 10.0)
+            rawOutput = try await runCommand(executableURL: exeURL, arguments: args, timeoutSeconds: 10.0, profileHome: profileHome)
         } catch {
             throw FetchError.binaryNotFound("找不到 agy CLI 或尚未登入 Antigravity CLI (\(error.localizedDescription))")
         }
@@ -167,6 +192,7 @@ enum CLIFetchers {
         } else if let g = root["groups"] as? [[String: Any]] {
             groups = g
         } else {
+            if profileHome != nil { throw FetchError.invalidResponse("此帳號未回傳額度群組") }
             // Workspace Team / PAYG accounts sometimes return informational summary text
             let summary = (root["summary"] as? String)
                 ?? ((root["command"] as? [String: Any])?["message"] as? String)
@@ -244,6 +270,9 @@ enum CLIFetchers {
             throw FetchError.invalidResponse("agy usage 未包含額度群組資料")
         }
 
+        if profileHome != nil && first.shortBucket == nil && first.longBucket == nil {
+            throw FetchError.invalidResponse("此帳號未回傳可用的額度")
+        }
         let primary = first.shortBucket ?? first.longBucket ?? QuotaBucket(
             id: "agy-primary",
             label: "目前額度",
@@ -313,6 +342,7 @@ enum CLIFetchers {
 
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            if http.statusCode == 401 { throw ClaudeSyncFailure.Authorization.classify(data) }
             throw FetchError.httpError(http.statusCode, "Claude OAuth 查詢失敗")
         }
 

@@ -5,13 +5,40 @@ import WebKit
 /// so SameSite cookies and browser sessions work natively after the user signs in once.
 @MainActor
 final class WebSessionFetcher: NSObject, WKNavigationDelegate {
-    static let shared = WebSessionFetcher()
+    static let shared = WebSessionFetcher(dataStore: .default())
+    private static var profiles: [UUID: WebSessionFetcher] = [:]
+    let dataStore: WKWebsiteDataStore
+
+    static func forAccount(_ key: AccountID) -> WebSessionFetcher {
+        guard let uuid = key.profile else { return shared }
+        if let session = profiles[uuid] { return session }
+        let store: WKWebsiteDataStore
+        if #available(macOS 14, *) { store = WKWebsiteDataStore(forIdentifier: uuid) }
+        else { store = .nonPersistent() }
+        let session = WebSessionFetcher(dataStore: store)
+        profiles[uuid] = session
+        return session
+    }
+
+    static func discard(_ key: AccountID) {
+        guard let uuid = key.profile else { return }
+        let session = forAccount(key)
+        profiles.removeValue(forKey: uuid)
+        session.workerWebViews.removeAll()
+        session.interactiveWebViews.removeAll()
+        session.dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {
+            if #available(macOS 14, *) {
+                WKWebsiteDataStore.remove(forIdentifier: uuid) { _ in }
+            }
+        }
+    }
 
     private var workerWebViews: [AIProvider: WKWebView] = [:]
     private var interactiveWebViews: [AIProvider: WKWebView] = [:]
     private var navigationContinuations: [ObjectIdentifier: CheckedContinuation<Void, Error>] = [:]
 
-    private override init() {
+    private init(dataStore: WKWebsiteDataStore) {
+        self.dataStore = dataStore
         super.init()
     }
 
@@ -26,7 +53,7 @@ final class WebSessionFetcher: NSObject, WKNavigationDelegate {
     private func activeWebView(for provider: AIProvider, expectedHost: String) -> (webView: WKWebView, alreadyLoaded: Bool) {
         if let interactive = interactiveWebViews[provider],
            let host = interactive.url?.host,
-           host.localizedCaseInsensitiveContains(expectedHost),
+           host == expectedHost, interactive.url?.scheme == "https",
            !interactive.isLoading {
             return (interactive, true)
         }
@@ -38,7 +65,7 @@ final class WebSessionFetcher: NSObject, WKNavigationDelegate {
             return existing
         }
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
+        config.websiteDataStore = dataStore
         let wv = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
         wv.navigationDelegate = self
         wv.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
@@ -69,7 +96,11 @@ final class WebSessionFetcher: NSObject, WKNavigationDelegate {
         }
     }
 
-    private func evalAsyncJS(_ script: String, arguments: [String: Any] = [:], in webView: WKWebView) async throws -> String {
+    private func evalAsyncJS(_ script: String, arguments: [String: Any] = [:], in webView: WKWebView, host: String) async throws -> String {
+        guard let url = webView.url, url.scheme == "https",
+              url.host == host else {
+            throw FetchError.notAuthenticated("請先完成網頁登入")
+        }
         let result = try await webView.callAsyncJavaScript(
             script,
             arguments: arguments,
@@ -85,12 +116,12 @@ final class WebSessionFetcher: NSObject, WKNavigationDelegate {
     // MARK: - Has Existing Cookies Check & Cookie Injection
 
     func hasSessionCookies(for domainKeyword: String) async -> Bool {
-        let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
+        let cookies = await dataStore.httpCookieStore.allCookies()
         return cookies.contains { $0.domain.localizedCaseInsensitiveContains(domainKeyword) }
     }
 
     func injectCookieHeader(_ cookieHeader: String, domain: String) async {
-        let store = WKWebsiteDataStore.default().httpCookieStore
+        let store = dataStore.httpCookieStore
         let pairs = cookieHeader.split(separator: ";")
         for pair in pairs {
             let trimmed = pair.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -146,7 +177,7 @@ final class WebSessionFetcher: NSObject, WKNavigationDelegate {
         var lastError: Error?
         for model in candidateModels {
             do {
-                let rawJSON = try await evalAsyncJS(js, arguments: ["model": model], in: wv)
+                let rawJSON = try await evalAsyncJS(js, arguments: ["model": model], in: wv, host: "grok.com")
                 guard let data = rawJSON.data(using: .utf8),
                       let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                     throw FetchError.invalidResponse("無法解析 Grok rate-limits 回應")
@@ -199,7 +230,7 @@ final class WebSessionFetcher: NSObject, WKNavigationDelegate {
         return JSON.stringify(usage);
         """
 
-        let rawJSON = try await evalAsyncJS(js, in: wv)
+        let rawJSON = try await evalAsyncJS(js, in: wv, host: "claude.ai")
         guard let data = rawJSON.data(using: .utf8),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw FetchError.invalidResponse("無法解析 Claude 網頁版回應")
@@ -254,7 +285,7 @@ final class WebSessionFetcher: NSObject, WKNavigationDelegate {
         return JSON.stringify(usage);
         """
 
-        let rawJSON = try await evalAsyncJS(js, in: wv)
+        let rawJSON = try await evalAsyncJS(js, in: wv, host: "chatgpt.com")
         guard let data = rawJSON.data(using: .utf8),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw FetchError.invalidResponse("無法解析 ChatGPT 網頁版回應")

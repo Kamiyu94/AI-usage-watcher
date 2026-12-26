@@ -212,6 +212,13 @@ struct ProviderQuotaState: Codable, Identifiable, Equatable {
 
     var id: String { provider.rawValue }
 
+    var historicalLabel: String {
+        guard let date = lastUpdatedAt else { return "尚無成功紀錄" }
+        let fmt = DateFormatter()
+        fmt.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "M/d HH:mm"
+        return "舊值 " + fmt.string(from: date)
+    }
+
     /// True when the provider has never synced automatically and the user hasn't manually logged usage yet.
     var isUnconnectedDefault: Bool {
         source == .manual && lastUpdatedAt == nil && manualUsedCount == 0

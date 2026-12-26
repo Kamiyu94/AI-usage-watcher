@@ -7,9 +7,12 @@ final class FloatingWidgetPanel: NSPanel {
 }
 
 @MainActor
-final class FloatingWidgetController: NSObject, NSWindowDelegate {
+final class FloatingWidgetController: NSObject, NSWindowDelegate, ObservableObject {
     static let shared = FloatingWidgetController()
 
+    static let wideWidth: CGFloat = 240
+    private var previewPanel: NSPanel?
+    @Published private(set) var previewAccount: AccountID?
     private var panel: FloatingWidgetPanel?
     private var contentHeight: CGFloat = 0
 
@@ -54,15 +57,15 @@ final class FloatingWidgetController: NSObject, NSWindowDelegate {
         guard !screens.isEmpty else { return }
 
         let frame = panel.frame
-        let isValidSize = frame.width >= 240 && frame.height >= 70
+        let isValidSize = frame.width >= panel.minSize.width && frame.height >= 70
         let intersectsAnyScreen = screens.contains { screen in
-            screen.visibleFrame.intersects(frame.insetBy(dx: 40, dy: 20))
+            screen.visibleFrame.intersects(frame.insetBy(dx: min(40, frame.width / 3), dy: 20))
         }
 
         if !isValidSize || !intersectsAnyScreen {
             if let mainScreen = NSScreen.main ?? screens.first {
                 let vis = mainScreen.visibleFrame
-                let w = max(320, frame.width)
+                let w = isValidSize ? frame.width : 320
                 let h = max(82, frame.height)
                 let resetRect = NSRect(
                     x: vis.maxX - w - 24,
@@ -75,7 +78,64 @@ final class FloatingWidgetController: NSObject, NSWindowDelegate {
         }
     }
 
+    func preview(_ account: AccountID, store: QuotaStore) {
+        guard let panel, panel.isVisible, !panel.inLiveResize,
+              panel.frame.width < Self.wideWidth, let screen = panel.screen else { return }
+        dismissPreview()
+        let host = NSHostingView(rootView: FloatingProviderRow(readOnly: true, store: store, account: account)
+            .frame(width: 312).fixedSize()
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10)))
+        let size = host.fittingSize
+        let visible = screen.visibleFrame.insetBy(dx: 6, dy: 6)
+        let frame = panel.frame
+        let x = frame.midX < visible.midX ? frame.maxX + 6 : frame.minX - size.width - 6
+        let y = min(visible.maxY - size.height, max(visible.minY, NSEvent.mouseLocation.y - size.height / 2))
+        let rect = NSRect(origin: NSPoint(x: x, y: y), size: size)
+        let popup = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        popup.backgroundColor = .clear
+        popup.isOpaque = false
+        popup.ignoresMouseEvents = true
+        popup.hidesOnDeactivate = false
+        popup.contentView = host
+        previewAccount = account
+        previewPanel = popup
+        panel.addChildWindow(popup, ordered: .above)
+        popup.orderFrontRegardless()
+    }
+
+    func dismissPreview(for account: AccountID? = nil) {
+        guard let popup = previewPanel, account == nil || account == previewAccount else { return }
+        panel?.removeChildWindow(popup)
+        popup.orderOut(nil)
+        previewPanel = nil
+        previewAccount = nil
+    }
+
+    func setVertical(_ vertical: Bool) {
+        guard let panel, let visible = panel.screen?.visibleFrame else { return }
+        dismissPreview()
+        var frame = panel.frame
+        let width: CGFloat = vertical ? 56 : 320
+        if frame.midX > visible.midX { frame.origin.x = frame.maxX - width }
+        frame.size.width = width
+        frame.origin.x = max(visible.minX, min(frame.minX, visible.maxX - width))
+        panel.setFrame(frame, display: true)
+    }
+
+    func windowWillStartLiveResize(_ notification: Notification) { dismissPreview() }
+    func windowDidEndLiveResize(_ notification: Notification) { finishResize() }
+
+    func finishResize() {
+        guard let panel else { return }
+        if panel.frame.width < Self.wideWidth && panel.frame.width > 80 {
+            setVertical(true)
+        }
+        fitContent()
+    }
+
     func hide() {
+        dismissPreview()
         panel?.orderOut(nil)
     }
 
@@ -141,7 +201,7 @@ final class FloatingWidgetController: NSObject, NSWindowDelegate {
             )
             p.setFrameOrigin(defaultOrigin)
         }
-        p.minSize = NSSize(width: 240, height: 82)
+        p.minSize = NSSize(width: 48, height: 82)
         p.maxSize = NSSize(width: 1000, height: 1400)
         // Bump autosave key to V3 to reset the stretched frame from the previous run
         p.setFrameAutosaveName("AIUsageWatcherWidgetV3")
@@ -166,6 +226,7 @@ final class FloatingWidgetController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        dismissPreview()
         if QuotaStore.shared.isFloatingWidgetVisible {
             QuotaStore.shared.isFloatingWidgetVisible = false
         }

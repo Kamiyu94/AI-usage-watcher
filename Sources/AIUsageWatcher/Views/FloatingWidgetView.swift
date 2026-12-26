@@ -61,13 +61,17 @@ final class WindowResizeHandleNSView: NSView {
         initialWindowFrame = win.frame
     }
 
+    override func mouseUp(with event: NSEvent) {
+        FloatingWidgetController.shared.finishResize()
+    }
+
     override func mouseDragged(with event: NSEvent) {
         guard let win = self.window else { return }
         let current = NSEvent.mouseLocation
         let dx = current.x - initialMouseLocation.x
         let dy = current.y - initialMouseLocation.y
 
-        let minW = max(240, win.minSize.width)
+        let minW = win.minSize.width
         let minH = max(82, win.minSize.height)
         let newWidth = max(minW, initialWindowFrame.width + dx)
         let newHeight = max(minH, initialWindowFrame.height - dy)
@@ -111,9 +115,111 @@ struct FloatingWidgetView: View {
     let onContentHeight: (CGFloat) -> Void
 
     var body: some View {
+        GeometryReader { geometry in
+            if geometry.size.width < FloatingWidgetController.wideWidth {
+                verticalStrip.contextMenu { widgetMenu }
+            } else {
+                wideContent(width: geometry.size.width)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onPreferenceChange(WidgetContentHeight.self) { height in
+            if height > 0 { onContentHeight(ceil(height)) }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            ZStack(alignment: .bottomTrailing) {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundColor(.secondary.opacity(0.45))
+                    .rotationEffect(.degrees(90))
+                    .padding(4)
+                WindowResizeGrip()
+            }
+            .frame(width: 18, height: 18)
+            .help("按住右下角或視窗邊緣即可自由調整大小")
+        }
+        .background(
+            VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.8)
+        )
+    }
+
+    @ViewBuilder private var widgetMenu: some View {
+        Button("縱向圓環") { FloatingWidgetController.shared.setVertical(true) }
+        Button("展開浮窗") { FloatingWidgetController.shared.setVertical(false) }
+        Toggle("置頂", isOn: $store.isFloatingPinned)
+        Button("隱藏浮窗") { store.isFloatingWidgetVisible = false }
+        Divider()
+        Menu("顯示 / 隱藏 AI 平台與帳號") {
+            ForEach(store.accounts) { account in
+                let isOn = store.config(for: account).isEnabled
+                Button {
+                    // Keep at least 1 provider enabled
+                    if isOn && store.enabledProviders.count <= 1 { return }
+                    store.updateConfig(for: account) { $0.isEnabled.toggle() }
+                } label: {
+                    Text("\(isOn ? "✓ " : "   ")\(store.quotaTitle(for: account))")
+                }
+            }
+        }
+        Divider()
+        Toggle("同平台剩餘額度由高到低", isOn: $store.sortByRemaining)
+        Button("讓視窗符合內容高度") {
+            FloatingWidgetController.shared.fitContent()
+        }
+        Button("立即同步所有額度") {
+            Task { await store.refreshAll() }
+        }
+        Button("開啟設定與連線診斷...") {
+            SettingsWindowController.shared.show(store: store)
+        }
+        Divider()
+        Button("重啟 AI Usage Watcher") {
+            store.restartApplication()
+        }
+        Button("完全結束 App") {
+            NSApplication.shared.terminate(nil)
+        }
+    }
+
+    private var verticalStrip: some View {
+        VStack(spacing: 0) {
+            Capsule().fill(Color.secondary.opacity(0.5))
+                .frame(width: 18, height: 3)
+                .frame(maxWidth: .infinity).frame(height: 22)
+                .overlay(WindowDragArea())
+                .measureWidgetHeight()
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 4) {
+                    ForEach(store.displayedProviders) { account in
+                        VerticalQuotaRing(store: store, account: account)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .measureWidgetHeight()
+            }
+            Button {
+                FloatingWidgetController.shared.setVertical(false)
+            } label: {
+                Image(systemName: "arrow.left.and.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.secondary)
+                    .frame(width: 22, height: 26)
+            }
+            .buttonStyle(.plain)
+            .help("展開浮窗")
+            .measureWidgetHeight()
+        }
+    }
+
+    private func wideContent(width: CGFloat) -> some View {
         VStack(spacing: 0) {
             // Drag Handle & Mini Toolbar
-            HStack(spacing: 8) {
+            HStack(spacing: width < 300 ? 4 : 8) {
                 ZStack(alignment: .leading) {
                     HStack(spacing: 8) {
                         Circle()
@@ -124,7 +230,7 @@ struct FloatingWidgetView: View {
                             .font(.system(size: 11.5, weight: .bold))
                             .foregroundColor(.primary.opacity(0.9))
 
-                        if store.isFloatingPinned {
+                        if store.isFloatingPinned && width >= 300 {
                             Text("置頂")
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundColor(.accentColor)
@@ -154,6 +260,22 @@ struct FloatingWidgetView: View {
                 }
                 .buttonStyle(.plain)
                 .help(store.isFloatingPinned ? "取消最上層釘選（改為一般桌面層級）" : "釘選在所有視窗最上層")
+
+                Button {
+                    FloatingWidgetController.shared.setVertical(true)
+                } label: {
+                    HStack(spacing: 0) {
+                        Image(systemName: "arrow.right")
+                        Image(systemName: "arrow.left")
+                    }
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundColor(.secondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("收合為縱向圓環")
+                .help("收合為縱向圓環")
 
                 // Compact / Detailed Mode Toggle
                 Button {
@@ -214,37 +336,7 @@ struct FloatingWidgetView: View {
             .padding(.bottom, 5)
             .fixedSize(horizontal: false, vertical: true)
             .measureWidgetHeight()
-            .contextMenu {
-                Menu("顯示 / 隱藏 AI 平台") {
-                    ForEach(AIProvider.allCases) { provider in
-                        let isOn = store.config(for: provider).isEnabled
-                        Button {
-                            // Keep at least 1 provider enabled
-                            if isOn && store.enabledProviders.count <= 1 { return }
-                            store.updateConfig(for: provider) { $0.isEnabled.toggle() }
-                        } label: {
-                            Text("\(isOn ? "✓ " : "   ")\(provider.displayName)")
-                        }
-                    }
-                }
-                Divider()
-                Button("讓視窗符合內容高度") {
-                    FloatingWidgetController.shared.fitContent()
-                }
-                Button("立即同步所有額度") {
-                    Task { await store.refreshAll() }
-                }
-                Button("開啟設定與連線診斷...") {
-                    SettingsWindowController.shared.show(store: store)
-                }
-                Divider()
-                Button("重啟 AI Usage Watcher") {
-                    store.restartApplication()
-                }
-                Button("完全結束 App") {
-                    NSApplication.shared.terminate(nil)
-                }
-            }
+            .contextMenu { widgetMenu }
 
             Divider().opacity(0.45).measureWidgetHeight()
 
@@ -255,51 +347,35 @@ struct FloatingWidgetView: View {
                 detailedListContent
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onPreferenceChange(WidgetContentHeight.self) { height in
-            if height > 0 { onContentHeight(ceil(height)) }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            ZStack(alignment: .bottomTrailing) {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundColor(.secondary.opacity(0.45))
-                    .rotationEffect(.degrees(90))
-                    .padding(4)
-                WindowResizeGrip()
-            }
-            .frame(width: 18, height: 18)
-            .help("按住右下角或視窗邊緣即可自由調整大小")
-        }
-        .background(
-            VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.8)
-        )
     }
 
     // MARK: - Compact Horizontal Ring Strip
 
     private var compactStripContent: some View {
-        HStack(spacing: 8) {
-            ForEach(store.displayedProviders) { provider in
-                let st = store.state(for: provider)
-                let unconnected = st.isUnconnectedDefault && provider.supportsWebSessionSync
-                let pct = unconnected ? 0.0 : st.primaryBucket.clampedRemainingPercent
-                let ringColor = unconnected ? Color.orange : QuotaFormatters.statusColor(forRemainingPercent: pct)
+        ViewThatFits(in: .horizontal) {
+            compactRings
+            ScrollView(.horizontal, showsIndicators: true) { compactRings }
+        }
+    }
 
-                let isAuto = store.config(for: provider).preferAutoSync
+    private var compactRings: some View {
+        HStack(spacing: 6) {
+            ForEach(store.displayedProviders) { account in
+                let provider = account.provider
+                let st = store.state(for: account)
+                let unconnected = store.needsLogin(account) && (provider.supportsWebSessionSync || !account.isPrimary)
+                let pct = unconnected ? 0.0 : st.primaryBucket.clampedRemainingPercent
+                let ringColor = unconnected || st.lastError != nil ? Color.orange : QuotaFormatters.statusColor(forRemainingPercent: pct)
+
+                let isAuto = store.config(for: account).preferAutoSync
 
                 Button {
                     if unconnected {
-                        WebLoginWindowController.shared.openLogin(for: provider)
+                        store.login(account)
                     } else if isAuto {
-                        Task { await store.refresh(provider: provider) }
+                        Task { await store.refresh(provider: account) }
                     } else {
-                        store.incrementManualUsage(for: provider, delta: 1)
+                        store.incrementManualUsage(for: account, delta: 1)
                     }
                 } label: {
                     VStack(spacing: 3) {
@@ -314,22 +390,25 @@ struct FloatingWidgetView: View {
                                 .rotationEffect(.degrees(-90))
                                 .frame(width: 28, height: 28)
 
-                            Text(unconnected ? "?" : "\(Int(round(pct)))")
+                            Text(unconnected ? "?" : st.lastError != nil ? "!" : "\(Int(round(pct)))")
                                 .font(.system(size: 8.5, weight: .bold, design: .rounded))
                                 .foregroundColor(unconnected ? .orange : .primary)
                         }
 
-                        QuotaIcon(provider: provider, shared: provider == .antigravity && store.sharesGeminiQuota, size: 13)
+                        QuotaIcon(provider: provider, shared: account == .antigravity && store.sharesGeminiQuota, size: 13)
+                        if !store.alias(account).isEmpty {
+                            Text(store.alias(account)).font(.system(size: 9)).lineLimit(1)
+                        }
                     }
-                    .frame(maxWidth: .infinity)
+                    .frame(minWidth: store.alias(account).isEmpty ? 38 : 52, maxWidth: .infinity)
                     .padding(.vertical, 4)
                     .background(Color.primary.opacity(0.03))
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .help(unconnected
-                      ? "\(store.quotaTitle(for: provider)): 尚未串接（點此綁定帳號）"
-                      : "\(store.quotaTitle(for: provider)): 剩餘 \(st.primaryBucket.formattedRemainingText)（點擊\(isAuto ? "重新同步" : "記 1 次")）")
+                .help(st.lastError.map { store.quotaTitle(for: account) + " · " + $0 } ?? (unconnected
+                      ? "\(store.quotaTitle(for: account)): 尚未串接（點此綁定帳號）"
+                      : "\(store.quotaTitle(for: account)): 剩餘 \(st.primaryBucket.formattedRemainingText)（點擊\(isAuto ? "重新同步" : "記 1 次")）"))
             }
         }
         .padding(.horizontal, 10)
@@ -340,8 +419,8 @@ struct FloatingWidgetView: View {
 
     private var cardsStack: some View {
         VStack(spacing: 7) {
-            ForEach(store.displayedProviders) { provider in
-                FloatingProviderRow(store: store, provider: provider)
+            AccountStack(store: store) { account in
+                FloatingProviderRow(store: store, account: account)
             }
         }
         .padding(10)
@@ -355,32 +434,82 @@ struct FloatingWidgetView: View {
     }
 
     private var overallHealthColor: Color {
-        let minPct = store.displayedProviders
-            .map { store.state(for: $0).primaryBucket.clampedRemainingPercent }
-            .min() ?? 100.0
+        guard let key = store.lowestAccount else { return .secondary }
+        let minPct = store.state(for: key).primaryBucket.clampedRemainingPercent
         return QuotaFormatters.statusColor(forRemainingPercent: minPct)
     }
 }
 
-struct FloatingProviderRow: View {
+private struct VerticalQuotaRing: View {
     @ObservedObject var store: QuotaStore
-    let provider: AIProvider
+    let account: AccountID
+    @ObservedObject private var controller = FloatingWidgetController.shared
 
-    private var state: ProviderQuotaState { store.state(for: provider) }
+    var body: some View {
+        let state = store.state(for: account)
+        let offline = store.needsLogin(account) && (account.provider.supportsWebSessionSync || !account.isPrimary)
+        let pct = offline ? 0 : state.primaryBucket.clampedRemainingPercent
+        let color = offline || state.lastError != nil ? Color.orange : QuotaFormatters.statusColor(forRemainingPercent: pct)
+        let shared = account == .antigravity && store.sharesGeminiQuota
+        let label = offline ? "未連線" : state.lastError != nil ? "!" : "\(Int(pct.rounded()))%"
+        VStack(spacing: 4) {
+            ZStack {
+                Circle().stroke(Color.primary.opacity(0.12), lineWidth: 3)
+                Circle().trim(from: 0, to: pct / 100)
+                    .stroke(color, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                QuotaIcon(provider: account.provider, shared: shared, size: shared ? 12 : 18)
+            }
+            .frame(width: 34, height: 34)
+            Text(label).font(.system(size: 11, weight: .bold, design: .rounded))
+                .monospacedDigit().foregroundColor(color)
+            if !store.alias(account).isEmpty {
+                Text(store.alias(account)).font(.system(size: 9)).lineLimit(1).truncationMode(.middle)
+            }
+        }
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity)
+        .background(Color.primary.opacity(controller.previewAccount == account ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.horizontal, 4)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(store.quotaTitle(for: account) + " " + label))
+        .onHover { inside in
+            if inside {
+                controller.preview(account, store: store)
+            } else {
+                controller.dismissPreview(for: account)
+            }
+        }
+        .onDisappear { controller.dismissPreview(for: account) }
+    }
+}
+
+struct FloatingProviderRow: View {
+    var readOnly = false
+    @ObservedObject var store: QuotaStore
+    let account: AccountID
+    private var provider: AIProvider { account.provider }
+
+    private var state: ProviderQuotaState { store.state(for: account) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                QuotaIcon(provider: provider, shared: provider == .antigravity && store.sharesGeminiQuota, size: 15)
+                QuotaIcon(provider: provider, shared: account == .antigravity && store.sharesGeminiQuota, size: 15)
 
-                Text(store.quotaTitle(for: provider))
+                Text(store.quotaTitle(for: account))
                     .font(.system(size: 11.5, weight: .semibold))
                     .lineLimit(1)
                     .layoutPriority(1)
-                    .help(state.source == .linkedAGY || (provider == .antigravity && store.sharesGeminiQuota)
+                    .help(state.source == .linkedAGY || (account == .antigravity && store.sharesGeminiQuota)
                           ? "Gemini 額度來自 Antigravity（AGY）" : provider.displayName)
 
-                if let countdown = QuotaFormatters.countdownString(to: state.primaryBucket.resetAt, now: store.now) {
+                if state.lastError != nil && !store.needsLogin(account) {
+                    Text(state.historicalLabel)
+                        .font(.system(size: 9.5, weight: .semibold)).foregroundColor(.orange)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                } else if let countdown = QuotaFormatters.countdownString(to: state.primaryBucket.resetAt, now: store.now) {
                     Text(countdown)
                         .font(.system(size: 9.5))
                         .foregroundColor(.secondary)
@@ -389,33 +518,41 @@ struct FloatingProviderRow: View {
 
                 Spacer(minLength: 4)
 
-                if state.isUnconnectedDefault && provider.supportsWebSessionSync {
-                    Text("尚未串接")
+                if let error = state.lastError, !store.needsLogin(account) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
+                        .font(.caption).help(state.historicalLabel + " · " + error)
+                }
+                if store.needsLogin(account) && (provider.supportsWebSessionSync || !account.isPrimary) {
+                    Text(store.signingIn.contains(account) ? "登入中" : "尚未串接")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundColor(.orange)
 
-                    Button {
-                        WebLoginWindowController.shared.openLogin(for: provider)
-                    } label: {
-                        Text("串接")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(provider.brandColor)
-                            .foregroundColor(.white)
-                            .clipShape(Capsule())
+                    if !readOnly {
+                        Button {
+                            store.login(account)
+                        } label: {
+                            Text("串接")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(provider.brandColor)
+                                .foregroundColor(.white)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("點此串接你的 \(provider.displayName) 真實帳號額度")
                     }
-                    .buttonStyle(.plain)
-                    .help("點此串接你的 \(provider.displayName) 真實帳號額度")
                 } else {
-                    Text(state.primaryBucket.formattedRemainingText)
+                    Text("\(Int(state.primaryBucket.clampedRemainingPercent.rounded()))%")
+                        .fixedSize()
+                        .help(state.primaryBucket.formattedRemainingText)
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(QuotaFormatters.statusColor(forRemainingPercent: state.primaryBucket.clampedRemainingPercent))
+                        .foregroundColor(state.lastError == nil ? QuotaFormatters.statusColor(forRemainingPercent: state.primaryBucket.clampedRemainingPercent) : .secondary)
 
                     // Only show manual "+1" counter button when auto-sync is turned off (pure manual counter mode)
-                    if !store.config(for: provider).preferAutoSync {
+                    if !readOnly && !store.config(for: account).preferAutoSync {
                         Button {
-                            store.incrementManualUsage(for: provider, delta: 1)
+                            store.incrementManualUsage(for: account, delta: 1)
                         } label: {
                             Text("記1次")
                                 .font(.system(size: 9, weight: .bold, design: .rounded))
@@ -431,10 +568,15 @@ struct FloatingProviderRow: View {
                 }
             }
 
+            if provider == .claude, let error = state.lastError {
+                Text(error).font(.system(size: 10)).foregroundColor(.orange)
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true).help(error)
+            }
+
             // Primary mini progress bar
             GeometryReader { geo in
                 let w = max(0, geo.size.width)
-                let unconnected = state.isUnconnectedDefault && provider.supportsWebSessionSync
+                let unconnected = store.needsLogin(account) && (provider.supportsWebSessionSync || !account.isPrimary)
                 let fill = unconnected ? 0 : w * CGFloat(state.primaryBucket.clampedRemainingPercent / 100.0)
                 let statusColor = QuotaFormatters.statusColor(forRemainingPercent: state.primaryBucket.clampedRemainingPercent)
 
@@ -453,6 +595,7 @@ struct FloatingProviderRow: View {
                 }
             }
             .frame(height: 5)
+            .opacity(state.lastError == nil ? 1 : 0.35)
 
             // Secondary subtle line if weekly/reasoning bucket exists
             if let sec = state.secondaryBucket {

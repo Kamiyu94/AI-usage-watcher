@@ -78,11 +78,15 @@ struct MenuBarPopoverView: View {
 
             Divider()
 
+            if let error = store.storageError {
+                Text(error).font(.caption).foregroundColor(.orange).padding(8)
+            }
+
             // Provider Cards ScrollView
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 9) {
-                    ForEach(store.displayedProviders) { provider in
-                        ProviderCardView(store: store, provider: provider, compactCard: false)
+                    AccountStack(store: store) { account in
+                        ProviderCardView(store: store, account: account, compactCard: false)
                     }
                 }
                 .padding(12)

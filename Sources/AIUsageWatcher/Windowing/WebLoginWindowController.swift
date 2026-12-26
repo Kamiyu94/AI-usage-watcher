@@ -11,17 +11,31 @@ final class WebLoginWindowController: NSObject {
     private var window: NSWindow?
     fileprivate var popupWindows: [NSWindow] = []
 
-    func openLogin(for provider: AIProvider) {
+    private var current: AccountID?
+    func dismiss(_ key: AccountID) {
+        if current == key {
+            window?.close()
+            window?.contentView = nil
+            current = nil
+            popupWindows.forEach { $0.close() }
+            popupWindows.removeAll()
+        }
+    }
+
+    func openLogin(for key: AccountID) {
+        if let current { dismiss(current) }
+        current = key
+        let title = QuotaStore.shared.quotaTitle(for: key)
         let contentView = AccountConnectView(
             store: QuotaStore.shared,
-            provider: provider,
+            account: key,
             onClose: { [weak self] in
                 self?.window?.close()
             }
         )
 
         if let existing = window {
-            existing.title = "串接 \(provider.displayName) 帳號額度"
+            existing.title = "串接 \(title) 帳號額度"
             existing.contentView = NSHostingView(rootView: contentView)
             NSApp.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
@@ -35,7 +49,7 @@ final class WebLoginWindowController: NSObject {
             defer: false
         )
         win.isReleasedWhenClosed = false
-        win.title = "串接 \(provider.displayName) 帳號額度"
+        win.title = "串接 \(title) 帳號額度"
         win.center()
         win.contentView = NSHostingView(rootView: contentView)
         self.window = win
@@ -71,7 +85,8 @@ final class WebLoginWindowController: NSObject {
 // MARK: - WKWebView with OAuth Popup (`window.open`) Support
 
 struct EmbeddedLoginWebView: NSViewRepresentable {
-    let provider: AIProvider
+    let account: AccountID
+    private var provider: AIProvider { account.provider }
     let url: URL
 
     final class Coordinator: NSObject, WKUIDelegate {
@@ -103,12 +118,12 @@ struct EmbeddedLoginWebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
+        config.websiteDataStore = WebSessionFetcher.forAccount(account).dataStore
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.uiDelegate = context.coordinator
         webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15"
-        WebSessionFetcher.shared.registerInteractiveWebView(webView, for: provider)
+        WebSessionFetcher.forAccount(account).registerInteractiveWebView(webView, for: provider)
         webView.load(URLRequest(url: url))
         return webView
     }
@@ -132,16 +147,19 @@ final class AccountConnectViewModel: ObservableObject {
 
 struct AccountConnectView: View {
     @ObservedObject var store: QuotaStore
-    let provider: AIProvider
+    let account: AccountID
+    private var provider: AIProvider { account.provider }
     let onClose: () -> Void
     @StateObject private var vm: AccountConnectViewModel
 
-    init(store: QuotaStore, provider: AIProvider, onClose: @escaping () -> Void) {
+    init(store: QuotaStore, account: AccountID, onClose: @escaping () -> Void) {
         self.store = store
-        self.provider = provider
+        self.account = account
         self.onClose = onClose
-        let saved = store.config(for: provider).customCookieHeader
-        _vm = StateObject(wrappedValue: AccountConnectViewModel(existingCookie: saved))
+        // Never render a previously saved secret back into a text editor.
+        let model = AccountConnectViewModel(existingCookie: nil)
+        if store.records[account]?.webOnly == true { model.selectedTab = 1 }
+        _vm = StateObject(wrappedValue: model)
     }
 
     var body: some View {
@@ -153,21 +171,23 @@ struct AccountConnectView: View {
                     .font(.system(size: 20, weight: .bold))
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("串接你的 \(provider.displayName) 帳號")
+                    Text(store.quotaTitle(for: account))
                         .font(.system(size: 14.5, weight: .bold))
-                    Text("支援本機 CLI 鑰匙圈、貼上常用瀏覽器 Cookie/cURL（最穩定，支援 Google 登入），或內建視窗登入")
+                    Text(account.isPrimary ? "預設帳號，可使用本機登入或內建瀏覽器" : "此帳號有獨立的瀏覽器資料，不會沿用預設帳號。")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                 }
 
                 Spacer()
 
+                if account.isPrimary {
                 Picker("串接方式", selection: $vm.selectedTab) {
                     Text("⚡ 快速綁定 (推薦)").tag(0)
                     Text("🌐 內建瀏覽器登入").tag(1)
                 }
                 .pickerStyle(.segmented)
                 .frame(width: 260)
+                }
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 12)
@@ -196,7 +216,7 @@ struct AccountConnectView: View {
                 Divider()
             }
 
-            if vm.selectedTab == 0 {
+            if account.isPrimary && vm.selectedTab == 0 {
                 quickConnectTab
             } else {
                 embeddedWebLoginTab
@@ -292,7 +312,7 @@ struct AccountConnectView: View {
                                             vm.feedbackMessage = text
                                         case .failure(let err):
                                             vm.isSuccess = false
-                                            vm.feedbackMessage = "未讀到 Claude Code 憑證 (\(err.localizedDescription))，可先點下方執行 claude login 或改貼瀏覽器 Cookie。"
+                                            vm.feedbackMessage = "Claude Code " + ClaudeSyncFailure.reason(err)
                                         }
                                     }
                                 } label: {
@@ -358,11 +378,11 @@ struct AccountConnectView: View {
                             )
 
                         HStack {
-                            if !(store.config(for: provider).customCookieHeader ?? "").isEmpty {
+                            if !(store.config(for: account).customCookieHeader ?? "").isEmpty {
                                 Button("清除已儲存 Cookie") {
                                     vm.cookieInput = ""
-                                    store.updateConfig(for: provider) { $0.customCookieHeader = nil }
-                                    vm.feedbackMessage = "已清除儲存的 Cookie"
+                                    store.updateConfig(for: account) { $0.customCookieHeader = nil }
+                                    vm.feedbackMessage = store.config(for: account).customCookieHeader == nil ? "已清除儲存的 Cookie" : "無法更新鑰匙圈"
                                     vm.isSuccess = false
                                 }
                                 .controlSize(.small)
@@ -440,7 +460,7 @@ struct AccountConnectView: View {
     private var embeddedWebLoginTab: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("在下方網頁登入你的 \(provider.displayName) 帳號（若 Google 登入阻擋內建視窗，請切回「⚡ 快速綁定」貼上 cURL/Cookie）")
+                Text("請確認登入的帳號與本張卡片相符，再按「已完成登入，立即同步」。")
                     .font(.system(size: 11.5))
                     .foregroundColor(.secondary)
 
@@ -448,12 +468,12 @@ struct AccountConnectView: View {
 
                 Button {
                     vm.isBusy = true
-                    WebSessionFetcher.shared.invalidateWorkerWebView(for: provider)
+                    WebSessionFetcher.forAccount(account).invalidateWorkerWebView(for: provider)
                     Task {
-                        await store.refresh(provider: provider)
+                        await store.completeWebLogin(account)
                         vm.isBusy = false
-                        let st = store.state(for: provider)
-                        if st.source == .webSession || st.source == .autoCLI {
+                        let st = store.state(for: account)
+                        if st.source == .webSession && st.lastError == nil {
                             vm.isSuccess = true
                             vm.feedbackMessage = "同步成功！目前剩餘 \(st.primaryBucket.formattedRemainingText)"
                         } else {
@@ -473,6 +493,7 @@ struct AccountConnectView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(provider.brandColor)
+                .disabled(vm.isBusy || store.refreshingProviders.contains(account))
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
@@ -480,7 +501,7 @@ struct AccountConnectView: View {
 
             Divider()
 
-            EmbeddedLoginWebView(provider: provider, url: provider.webLoginURL)
+            EmbeddedLoginWebView(account: account, url: provider.webLoginURL)
         }
     }
 }
@@ -501,7 +522,7 @@ final class SettingsWindowController: NSObject {
         }
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 650, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 830, height: 590),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false

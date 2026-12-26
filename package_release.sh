@@ -12,14 +12,15 @@ ZIP_OUT="dist/${APP_NAME}-v${VERSION}-macOS.zip"
 DMG_OUT="dist/${APP_NAME}-v${VERSION}-macOS.dmg"
 
 echo "🔨 [1/4] 正在編譯 Universal Binary (Apple Silicon + Intel)..."
-if swift build -c release --arch arm64 --arch x86_64 >/dev/null 2>&1; then
-    BIN_PATH="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/${APP_NAME}"
-    echo "   ✅ 成功編譯 Universal Binary (arm64 + x86_64)"
-else
-    echo "   ℹ️ 本機工具鏈僅啟用單一架構，改用原生架構編譯..."
-    swift build -c release
-    BIN_PATH="$(swift build -c release --show-bin-path)/${APP_NAME}"
-fi
+swift build -c release --arch arm64 --arch x86_64
+BIN_PATH="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/${APP_NAME}"
+ARCHS="$(lipo -archs "${BIN_PATH}")"
+for arch in arm64 x86_64; do
+    if [[ " $ARCHS " != *" $arch "* ]]; then
+        echo "Missing release architecture: $arch" >&2
+        exit 1
+    fi
+done
 
 echo "📦 [2/4] 正在封裝 ${APP_BUNDLE}..."
 rm -rf "${APP_BUNDLE}" "${STAGING_DIR}" "${ZIP_OUT}" "${DMG_OUT}"
@@ -59,14 +60,18 @@ AI Usage Watcher 安裝與首次開啟說明
 
 1. 將「AIUsageWatcher.app」拖曳到旁邊的「Applications」資料夾。
 
-2. 本版採用 ad hoc 簽署，未經 Apple 公證。請先比對 GitHub Release 上的 SHA-256。
+2. 本版採用 ad hoc 簽署，未經 Apple 公證。請先確認下載來源與 SHA-256。
    如有損毀或惡意軟體警告，或雜湊不符，請停止安裝。
    如果 macOS 無法驗證開發者，且你已確認信任下載來源，可在嘗試開啟後，
    到「系統設定」→「隱私權與安全性」選擇「強制打開」。
    Apple 說明 https://support.apple.com/zh-tw/102445
 
-3. 開啟後可在懸浮視窗標題列「按右鍵 → 顯示 / 隱藏 AI 平台」，
+3. 開啟後可在懸浮視窗標題列「按右鍵 → 顯示 / 隱藏 AI 平台與帳號」，
    自由勾選你有在使用的 AI（Claude / ChatGPT / Gemini / Antigravity / Grok）！
+
+4. 如需多帳號，請到「設定 → 帳號與額度 → 新增帳號」，逐一登入。
+
+5. 點圖釘旁的 →← 收合為縱向圓環。滑鼠移到圖示查看詳情，點底部 ↔ 展開。
 EOF
 
 hdiutil create \
