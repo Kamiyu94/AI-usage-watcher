@@ -186,12 +186,35 @@ struct FloatingWidgetView: View {
         }
     }
 
+    private var refreshButton: some View {
+        Button {
+            Task { await store.refreshAll() }
+        } label: {
+            if store.isRefreshing {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 20, height: 20)
+            } else {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(.secondary)
+                    .frame(width: 20, height: 20)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(store.isRefreshing)
+        .accessibilityLabel("立即重新同步所有額度")
+        .help("立即重新同步所有額度")
+    }
+
     private var verticalStrip: some View {
         VStack(spacing: 0) {
             Capsule().fill(Color.secondary.opacity(0.5))
                 .frame(width: 18, height: 3)
                 .frame(maxWidth: .infinity).frame(height: 22)
                 .overlay(WindowDragArea())
+                .measureWidgetHeight()
+            refreshButton
                 .measureWidgetHeight()
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 4) {
@@ -289,23 +312,7 @@ struct FloatingWidgetView: View {
                 .buttonStyle(.plain)
                 .help(store.isFloatingCompact ? "切換為詳細卡片模式" : "切換為精簡橫條模式")
 
-                // Refresh Button
-                Button {
-                    Task { await store.refreshAll() }
-                } label: {
-                    if store.isRefreshing {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .frame(width: 20, height: 20)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(.secondary)
-                            .frame(width: 20, height: 20)
-                    }
-                }
-                .buttonStyle(.plain)
-                .help("立即重新同步所有額度")
+                refreshButton
 
                 // Settings Button
                 Button {

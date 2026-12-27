@@ -6,7 +6,7 @@ A native macOS menu bar app and floating widget for tracking AI usage quotas and
 
 **macOS 13+** · Apple Silicon 與 Intel 通用版 · [下載最新版本](https://github.com/Kamiyu94/AI-usage-watcher/releases/latest) · [查看所有版本](https://github.com/Kamiyu94/AI-usage-watcher/releases)
 
-**下載 v1.2.0**　[DMG 安裝檔](https://github.com/Kamiyu94/AI-usage-watcher/releases/download/v1.2.0/AIUsageWatcher-v1.2.0-macOS.dmg) · [ZIP 壓縮檔](https://github.com/Kamiyu94/AI-usage-watcher/releases/download/v1.2.0/AIUsageWatcher-v1.2.0-macOS.zip) · [SHA-256 校驗碼](https://github.com/Kamiyu94/AI-usage-watcher/releases/download/v1.2.0/SHA256SUMS.txt)
+**下載 v1.2.1**　[DMG 安裝檔](https://github.com/Kamiyu94/AI-usage-watcher/releases/download/v1.2.1/AIUsageWatcher-v1.2.1-macOS.dmg) · [ZIP 壓縮檔](https://github.com/Kamiyu94/AI-usage-watcher/releases/download/v1.2.1/AIUsageWatcher-v1.2.1-macOS.zip) · [SHA-256 校驗碼](https://github.com/Kamiyu94/AI-usage-watcher/releases/download/v1.2.1/SHA256SUMS.txt)
 
 ## 縱向圓環與懸停詳情
 
@@ -14,7 +14,7 @@ A native macOS menu bar app and floating widget for tracking AI usage quotas and
 
 | 縱向圓環 | 懸停在 Claude 上時 |
 | :---: | :--- |
-| <img src="docs/images/vertical.png" width="56" alt="四個平台的縱向額度圓環"> | <img src="docs/images/hover.png" width="312" alt="Claude 工作帳號的短期及每週額度與重置倒數"><br><br>拖曳頂部短線移動浮窗。<br>點底部 **↔** 回到原來的詳細卡片或橫向圓環。<br>按右鍵可同步、置頂或開啟設定。 |
+| <img src="docs/images/vertical.png" width="56" alt="四個平台的縱向額度圓環"> | <img src="docs/images/hover.png" width="312" alt="Claude 工作帳號的短期及每週額度與重置倒數"><br><br>拖曳頂部短線移動浮窗。<br>點頂部 **↻** 立即同步所有額度。<br>點底部 **↔** 回到原來的詳細卡片或橫向圓環。<br>按右鍵可同步、置頂或開啟設定。 |
 
 ## 同一個平台，追蹤多個帳號
 
