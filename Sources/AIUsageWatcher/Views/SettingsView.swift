@@ -66,7 +66,7 @@ struct SettingsView: View {
                 Toggle("使用精簡圓環橫條模式", isOn: $store.isFloatingCompact)
 
                 HStack {
-                    Text("懸浮視窗透明度")
+                    Text("懸浮視窗深色底層不透明度")
                     Slider(value: $store.floatingOpacity, in: 0.45...1.0, step: 0.05)
                     Text("\(Int(round(store.floatingOpacity * 100)))%")
                         .font(.system(.body, design: .monospaced))

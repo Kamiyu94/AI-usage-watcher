@@ -84,7 +84,7 @@ final class FloatingWidgetController: NSObject, NSWindowDelegate, ObservableObje
         dismissPreview()
         let host = NSHostingView(rootView: FloatingProviderRow(readOnly: true, store: store, account: account)
             .frame(width: 312).fixedSize()
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10)))
+            .widgetGlass(opacity: store.floatingOpacity, radius: 10))
         let size = host.fittingSize
         let visible = screen.visibleFrame.insetBy(dx: 6, dy: 6)
         let frame = panel.frame
@@ -93,6 +93,8 @@ final class FloatingWidgetController: NSObject, NSWindowDelegate, ObservableObje
         let rect = NSRect(origin: NSPoint(x: x, y: y), size: size)
         let popup = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
+        popup.appearance = panel.appearance
+        popup.hasShadow = true
         popup.backgroundColor = .clear
         popup.isOpaque = false
         popup.ignoresMouseEvents = true
@@ -143,7 +145,6 @@ final class FloatingWidgetController: NSObject, NSWindowDelegate, ObservableObje
         guard let panel = panel else { return }
         panel.level = store.isFloatingPinned ? .floating : .normal
         panel.isFloatingPanel = store.isFloatingPinned
-        panel.alphaValue = CGFloat(max(0.35, min(1.0, store.floatingOpacity)))
     }
 
     // Measure the full stack inside the scroll view, independent of its viewport.
@@ -183,6 +184,7 @@ final class FloatingWidgetController: NSObject, NSWindowDelegate, ObservableObje
         p.titlebarAppearsTransparent = true
         p.isMovableByWindowBackground = true
         p.isOpaque = false
+        p.appearance = NSAppearance(named: .darkAqua)
         p.backgroundColor = .clear
         p.hasShadow = true
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]

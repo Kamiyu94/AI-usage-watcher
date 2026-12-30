@@ -56,7 +56,7 @@ final class QuotaStore: ObservableObject {
             onFloatingStyleChanged?()
         }
     }
-    @Published var floatingOpacity: Double = 0.96 {
+    @Published var floatingOpacity: Double = 0.80 {
         didSet {
             saveToDisk()
             onFloatingStyleChanged?()

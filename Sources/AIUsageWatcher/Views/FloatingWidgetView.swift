@@ -110,6 +110,25 @@ private extension View {
     }
 }
 
+extension View {
+    func widgetGlass(opacity: Double, radius: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return self
+            .background {
+                VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow)
+                    .overlay {
+                        Color(red: 0.10, green: 0.11, blue: 0.13)
+                            .opacity(min(1, max(0.45, opacity)))
+                            .allowsHitTesting(false)
+                    }
+            }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
+                .allowsHitTesting(false))
+            .environment(\.colorScheme, .dark)
+    }
+}
+
 struct FloatingWidgetView: View {
     @ObservedObject var store: QuotaStore
     let onContentHeight: (CGFloat) -> Void
@@ -138,14 +157,7 @@ struct FloatingWidgetView: View {
             .frame(width: 18, height: 18)
             .help("按住右下角或視窗邊緣即可自由調整大小")
         }
-        .background(
-            VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.8)
-        )
+        .widgetGlass(opacity: store.floatingOpacity, radius: 14)
     }
 
     @ViewBuilder private var widgetMenu: some View {
