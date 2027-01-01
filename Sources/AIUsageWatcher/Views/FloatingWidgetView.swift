@@ -383,8 +383,8 @@ struct FloatingWidgetView: View {
                 let provider = account.provider
                 let st = store.state(for: account)
                 let unconnected = store.needsLogin(account) && (provider.supportsWebSessionSync || !account.isPrimary)
-                let pct = unconnected ? 0.0 : st.primaryBucket.clampedRemainingPercent
-                let ringColor = unconnected || st.lastError != nil ? Color.orange : QuotaFormatters.statusColor(forRemainingPercent: pct)
+                let pct = unconnected || st.quotaUnavailable ? 0.0 : st.primaryBucket.clampedRemainingPercent
+                let ringColor = unconnected || st.lastError != nil ? st.quotaWarningColor : QuotaFormatters.statusColor(forRemainingPercent: pct)
 
                 let isAuto = store.config(for: account).preferAutoSync
 
@@ -409,9 +409,9 @@ struct FloatingWidgetView: View {
                                 .rotationEffect(.degrees(-90))
                                 .frame(width: 28, height: 28)
 
-                            Text(unconnected ? "?" : st.lastError != nil ? "!" : "\(Int(round(pct)))")
+                            Text(st.ringLabel(offline: unconnected, compact: true))
                                 .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                                .foregroundColor(unconnected ? .orange : .primary)
+                                .foregroundColor(st.isGoogleQuota && st.lastError != nil ? st.quotaWarningColor : unconnected ? .orange : .primary)
                         }
 
                         QuotaIcon(provider: provider, shared: account == .antigravity && store.sharesGeminiQuota, size: 13)
@@ -425,7 +425,7 @@ struct FloatingWidgetView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .help(st.lastError.map { store.quotaTitle(for: account) + " · " + $0 } ?? (unconnected
+                .help(st.lastError.map { store.quotaTitle(for: account) + " · " + st.historicalLabel + " · " + $0 } ?? (unconnected
                       ? "\(store.quotaTitle(for: account)): 尚未串接（點此綁定帳號）"
                       : "\(store.quotaTitle(for: account)): 剩餘 \(st.primaryBucket.formattedRemainingText)（點擊\(isAuto ? "重新同步" : "記 1 次")）"))
             }
@@ -467,10 +467,10 @@ private struct VerticalQuotaRing: View {
     var body: some View {
         let state = store.state(for: account)
         let offline = store.needsLogin(account) && (account.provider.supportsWebSessionSync || !account.isPrimary)
-        let pct = offline ? 0 : state.primaryBucket.clampedRemainingPercent
-        let color = offline || state.lastError != nil ? Color.orange : QuotaFormatters.statusColor(forRemainingPercent: pct)
+        let pct = offline || state.quotaUnavailable ? 0 : state.primaryBucket.clampedRemainingPercent
+        let color = offline || state.lastError != nil ? state.quotaWarningColor : QuotaFormatters.statusColor(forRemainingPercent: pct)
         let shared = account == .antigravity && store.sharesGeminiQuota
-        let label = offline ? "未連線" : state.lastError != nil ? "!" : "\(Int(pct.rounded()))%"
+        let label = state.ringLabel(offline: offline, compact: false)
         VStack(spacing: 4) {
             ZStack {
                 Circle().stroke(Color.primary.opacity(0.12), lineWidth: 3)
@@ -480,6 +480,12 @@ private struct VerticalQuotaRing: View {
                 QuotaIcon(provider: account.provider, shared: shared, size: shared ? 12 : 18)
             }
             .frame(width: 34, height: 34)
+            .overlay(alignment: .bottomTrailing) {
+                if state.showCachedQuota {
+                    Image(systemName: "clock.fill").font(.system(size: 10)).foregroundColor(.orange)
+                        .background(Color.black, in: Circle())
+                }
+            }
             Text(label).font(.system(size: 11, weight: .bold, design: .rounded))
                 .monospacedDigit().foregroundColor(color)
             if !store.alias(account).isEmpty {
@@ -492,7 +498,8 @@ private struct VerticalQuotaRing: View {
         .padding(.horizontal, 4)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(store.quotaTitle(for: account) + " " + label))
+        .accessibilityLabel(Text(store.quotaTitle(for: account) + " " + label + (state.lastError == nil ? "" : " " + state.historicalLabel)))
+        .help(state.lastError.map { state.historicalLabel + " · " + $0 } ?? store.quotaTitle(for: account))
         .onHover { inside in
             if inside {
                 controller.preview(account, store: store)
@@ -562,11 +569,11 @@ struct FloatingProviderRow: View {
                         .help("點此串接你的 \(provider.displayName) 真實帳號額度")
                     }
                 } else {
-                    Text("\(Int(state.primaryBucket.clampedRemainingPercent.rounded()))%")
+                    Text(state.quotaUnavailable ? "!" : "\(Int(state.primaryBucket.clampedRemainingPercent.rounded()))%")
                         .fixedSize()
                         .help(state.primaryBucket.formattedRemainingText)
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(state.lastError == nil ? QuotaFormatters.statusColor(forRemainingPercent: state.primaryBucket.clampedRemainingPercent) : .secondary)
+                        .foregroundColor(state.lastError == nil ? QuotaFormatters.statusColor(forRemainingPercent: state.primaryBucket.clampedRemainingPercent) : state.isGoogleQuota ? state.quotaWarningColor : .secondary)
 
                     // Only show manual "+1" counter button when auto-sync is turned off (pure manual counter mode)
                     if !readOnly && !store.config(for: account).preferAutoSync {
@@ -587,8 +594,8 @@ struct FloatingProviderRow: View {
                 }
             }
 
-            if provider == .claude, let error = state.lastError {
-                Text(error).font(.system(size: 10)).foregroundColor(.orange)
+            if provider == .claude || state.isGoogleQuota, let error = state.lastError {
+                Text(error).font(.system(size: 10)).foregroundColor(state.quotaWarningColor)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true).help(error)
             }
 
@@ -596,7 +603,7 @@ struct FloatingProviderRow: View {
             GeometryReader { geo in
                 let w = max(0, geo.size.width)
                 let unconnected = store.needsLogin(account) && (provider.supportsWebSessionSync || !account.isPrimary)
-                let fill = unconnected ? 0 : w * CGFloat(state.primaryBucket.clampedRemainingPercent / 100.0)
+                let fill = unconnected || state.quotaUnavailable ? 0 : w * CGFloat(state.primaryBucket.clampedRemainingPercent / 100.0)
                 let statusColor = QuotaFormatters.statusColor(forRemainingPercent: state.primaryBucket.clampedRemainingPercent)
 
                 ZStack(alignment: .leading) {

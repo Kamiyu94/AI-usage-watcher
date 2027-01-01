@@ -297,7 +297,7 @@ struct ProviderSettingCard: View {
 
             if account == .gemini {
                 HStack(spacing: 12) {
-                    Toggle("Gemini CLI 無法同步時，使用 Antigravity 的 Gemini 額度", isOn: Binding(
+                    Toggle("使用 Antigravity 的 Gemini 額度（關閉則使用 Gemini CLI）", isOn: Binding(
                         get: { cfg.linkGeminiFromAntigravity },
                         set: { val in store.updateConfig(for: account) { $0.linkGeminiFromAntigravity = val } }
                     ))

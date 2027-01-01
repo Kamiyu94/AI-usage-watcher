@@ -12,7 +12,51 @@ private final class TestVault: AccountSecrets {
 }
 
 @main @MainActor struct AccountTests {
+    static func testAgy() async throws {
+        var waits: [UInt64] = []
+        var calls = 0
+        let value = try await CLIFetchers.retryAgy(sleep: { waits.append($0) }) {
+            calls += 1
+            if calls == 1 { throw CLIFetchers.agyFailure(status: 2, signalled: false, output: "SIGABRT") }
+            if calls == 2 { throw FetchError.commandFailed("逾時") }
+            return 98
+        }
+        precondition(value == 98 && waits == [3_000_000_000, 10_000_000_000])
+        calls = 0
+        do {
+            try await CLIFetchers.retryAgy(sleep: { _ in }) {
+                calls += 1
+                throw FetchError.commandFailed("逾時")
+            }
+            preconditionFailure()
+        } catch FetchError.commandFailed(let reason) {
+            precondition(calls == 3 && reason.contains("2 次"))
+        }
+        do {
+            try await CLIFetchers.retryAgy(sleep: { _ in preconditionFailure() }) {
+                throw CLIFetchers.agyFailure(status: 1, signalled: false, output: "not logged in secret")
+            }
+            preconditionFailure()
+        } catch FetchError.notAuthenticated(let message) { precondition(!message.contains("secret")) }
+        do {
+            _ = try await CLIFetchers.runCommand(executableURL: URL(fileURLWithPath: "/bin/sh"),
+                arguments: ["-c", "echo partial; head -c 200000 /dev/zero >&2; echo SIGABRT >&2; exit 2"],
+                timeoutSeconds: 3, checkAgy: true)
+            preconditionFailure()
+        } catch FetchError.commandFailed(let reason) { precondition(reason.contains("異常中止")) }
+        let fixture = #"{"command":{"data":{"groups":[{"id":"other","buckets":[{"id":"weekly","remaining_fraction":1}]},{"id":"group-gemini","buckets":[{"id":"5h","remaining_fraction":0.98}]}]}}}"#
+        let result = try CLIFetchers.parseAgyUsage(fixture, isolated: false)
+        precondition(result.geminiGroupSnapshot?.primaryBucket.remainingPercent == 98)
+        print("PASS AGY crash, timeout, retry limit, auth, pipe drainage and group selection")
+        if CommandLine.arguments.contains("--live-agy") {
+            let live = try await CLIFetchers.fetchAntigravityUsage()
+            guard let gem = live.geminiGroupSnapshot else { throw FetchError.invalidResponse("Missing Gemini") }
+            print("PASS live AGY Gemini:", gem.primaryBucket.clampedRemainingPercent)
+        }
+    }
+
     static func main() async throws {
+        try await testAgy()
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
@@ -42,6 +86,34 @@ private final class TestVault: AccountSecrets {
         var failing: AccountID?
         var calls: [AccountID] = []
         var slow: AccountID?
+        let googleStore = QuotaStore(directory: root.appendingPathComponent("google"), secrets: TestVault()) { key in
+            if failing == key { throw FetchError.commandFailed("模擬連線逾時") }
+            if slow == key { throw FetchError.notAuthenticated("模擬登入失效") }
+            return ProviderFetchSnapshot(provider: .gemini, source: .linkedAGY,
+                primaryBucket: QuotaBucket(id: "5h", label: "5h", remainingPercent: 98))
+        }
+        for key in AccountID.defaults { googleStore.updateConfig(for: key) { $0.isEnabled = key == .gemini } }
+        failing = .gemini
+        await googleStore.refresh(provider: .gemini)
+        precondition(googleStore.state(for: .gemini).quotaUnavailable)
+        failing = nil
+        await googleStore.refresh(provider: .gemini)
+        let good = googleStore.state(for: .gemini)
+        failing = .gemini
+        await googleStore.refresh(provider: .gemini)
+        let cached = googleStore.state(for: .gemini)
+        precondition(cached.showCachedQuota && cached.lastUpdatedAt == good.lastUpdatedAt && cached.primaryBucket.remainingPercent == 98)
+        if let path = ProcessInfo.processInfo.environment["PREVIEW_DIR"] {
+            try await preview(googleStore, directory: URL(fileURLWithPath: path), cached: true)
+        }
+        failing = nil
+        slow = .gemini
+        await googleStore.refresh(provider: .gemini)
+        precondition(googleStore.state(for: .gemini).loginExpired == true && googleStore.state(for: .gemini).quotaUnavailable)
+        slow = nil
+        await googleStore.refresh(provider: .gemini)
+        precondition(googleStore.state(for: .gemini).lastError == nil && googleStore.state(for: .gemini).loginExpired == nil)
+        print("PASS Google: no history, cached timestamp, expired login, recovery")
         let store = QuotaStore(directory: root, secrets: vault) { key in
             calls.append(key)
             if key == failing { throw FetchError.notAuthenticated("offline fixture") }
@@ -222,7 +294,7 @@ private final class TestVault: AccountSecrets {
         }
     }
 
-    static func preview(_ store: QuotaStore, directory: URL, multiPlatform: Bool = false) async throws {
+    static func preview(_ store: QuotaStore, directory: URL, multiPlatform: Bool = false, cached: Bool = false) async throws {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
         NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -244,6 +316,12 @@ private final class TestVault: AccountSecrets {
         }
         var height: CGFloat = 300
         let widget = FloatingWidgetView(store: store) { height = $0 }
+        if cached {
+            try await capture(widget, "cached", 56, 154)
+            try await capture(FloatingProviderRow(readOnly: true, store: store, account: .gemini)
+                .widgetGlass(opacity: 0.8, radius: 10), "cached-hover", 312, 90)
+            return
+        }
         if multiPlatform {
             try await capture(widget, "narrow", 48, 360)
             try await capture(widget, "platforms", 56, height)

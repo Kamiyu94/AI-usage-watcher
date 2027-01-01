@@ -107,11 +107,11 @@ struct ProviderCardView: View {
             }
 
             // Primary Quota Bar
-            if store.needsLogin(account) && (provider.supportsWebSessionSync || !account.isPrimary) {
+            if state.quotaUnavailable || (store.needsLogin(account) && (provider.supportsWebSessionSync || !account.isPrimary)) {
                 HStack {
                     Text(state.lastError ?? "尚未登入，請點上方按鈕連線")
                         .font(.system(size: 10.5))
-                        .foregroundColor(.orange)
+                        .foregroundColor(state.quotaWarningColor)
                     Spacer()
                 }
             } else {

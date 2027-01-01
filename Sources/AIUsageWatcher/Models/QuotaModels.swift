@@ -209,6 +209,24 @@ struct ProviderQuotaState: Codable, Identifiable, Equatable {
     var statusNote: String?
     var lastUpdatedAt: Date?
     var lastError: String?
+    var loginExpired: Bool?
+
+    var isGoogleQuota: Bool { provider == .gemini || provider == .antigravity }
+
+    var showCachedQuota: Bool {
+        isGoogleQuota && lastError != nil && lastUpdatedAt != nil && source != .manual && loginExpired != true
+    }
+
+    var quotaUnavailable: Bool { isGoogleQuota && lastError != nil && !showCachedQuota }
+
+    func ringLabel(offline: Bool, compact: Bool) -> String {
+        if quotaUnavailable { return "!" }
+        if offline { return compact ? "?" : "未連線" }
+        if lastError != nil && !showCachedQuota { return "!" }
+        return String(Int(primaryBucket.clampedRemainingPercent.rounded())) + (compact ? "" : "%")
+    }
+
+    var quotaWarningColor: Color { loginExpired == true && lastError != nil ? .red : .orange }
 
     var id: String { provider.rawValue }
 

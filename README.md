@@ -89,7 +89,7 @@ bash build_and_run.sh --install
 | --- | --- | --- |
 | Claude | Claude Code 的 `~/.claude/.credentials.json`，也可允許讀取 macOS 鑰匙圈 | 內建 WebKit 登入或 Cookie |
 | ChatGPT | Codex 的 `~/.codex/auth.json` | 內建 WebKit 登入或 Cookie |
-| Gemini | Gemini CLI 的 `~/.gemini/oauth_creds.json` | 可連動 Antigravity 回傳的 Gemini 額度群組 |
+| Gemini | 預設讀取 Antigravity 的 Gemini 額度群組 | 關閉連動時才使用舊版 Gemini CLI 的 OAuth 憑證 |
 | Antigravity | 執行 `agy usage --json`，讀取短期、每週與模型群組額度 | 手動計數 |
 | Grok | Grok CLI 的 `~/.grok/auth.json`，查詢 CLI 額度 | 內建 WebKit 登入或 Cookie，查詢網頁模型限制 |
 
@@ -103,7 +103,9 @@ bash build_and_run.sh --install
 | **Gemini · AGY** | Gemini 的資料來自 AGY，但沒有合併顯示。例如已隱藏 AGY，或 AGY 的主要額度屬於另一個群組。 |
 | **Gemini** 和 **Antigravity** 各自顯示 | 使用獨立 Gemini CLI 或手動追蹤時，即使剩餘百分比剛好相同，仍會分開顯示。 |
 
-可在「帳號與額度」切換「Gemini CLI 無法同步時，使用 Antigravity 的 Gemini 額度」。
+主帳號查詢 Antigravity 時，每次額度指令最多等 20 秒。遇到逾時或程序異常會等 3 秒、10 秒各重試一次。若仍失敗，橘色數字代表上次成功的額度，移到圖示上可查看時間與原因。沒有可用紀錄時顯示驚嘆號，確認登入失效時顯示紅色驚嘆號。
+
+可在「帳號與額度」切換「使用 Antigravity 的 Gemini 額度（關閉則使用 Gemini CLI）」。
 
 ### 同步與手動追蹤
 

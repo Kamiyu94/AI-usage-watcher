@@ -356,6 +356,10 @@ final class QuotaStore: ObservableObject {
             } else {
                 st.lastError = error.localizedDescription
             }
+            if st.isGoogleQuota {
+                if case FetchError.notAuthenticated = error { st.loginExpired = true }
+                else { st.loginExpired = nil }
+            }
             records[provider]?.state = st
         }
     }
@@ -408,7 +412,7 @@ final class QuotaStore: ObservableObject {
             let combined = try await cycle.antigravity()
             let gem = self.config(for: .gemini)
             if !isRefreshing, gem.isEnabled, gem.preferAutoSync, gem.linkGeminiFromAntigravity,
-               state(for: .gemini).source == .linkedAGY, let linked = combined.geminiGroupSnapshot {
+               records[.gemini]?.webOnly != true, state(for: .gemini).source == .linkedAGY, let linked = combined.geminiGroupSnapshot {
                 applySnapshot(linked)
             }
             return combined.antigravitySnapshot
@@ -443,21 +447,18 @@ final class QuotaStore: ObservableObject {
             }
 
         case .gemini:
-            do {
+            guard config.linkGeminiFromAntigravity else {
                 return try await CLIFetchers.fetchGeminiCLIUsage()
-            } catch {
-                if config.linkGeminiFromAntigravity {
-                    let combined = try await cycle.antigravity()
-                    let agy = self.config(for: .antigravity)
-                    if !isRefreshing, agy.isEnabled, agy.preferAutoSync {
-                        applySnapshot(combined.antigravitySnapshot)
-                    }
-                    if let gem = combined.geminiGroupSnapshot {
-                        return gem
-                    }
-                }
-                throw error
             }
+            let combined = try await cycle.antigravity()
+            let agy = self.config(for: .antigravity)
+            if !isRefreshing, agy.isEnabled, agy.preferAutoSync, records[.antigravity]?.webOnly != true {
+                applySnapshot(combined.antigravitySnapshot)
+            }
+            guard let gem = combined.geminiGroupSnapshot else {
+                throw FetchError.invalidResponse("Antigravity 未回傳 Gemini 額度群組")
+            }
+            return gem
 
         case .grok:
             // 1. Automatic zero-config Grok CLI (~/.grok/auth.json -> cli-chat-proxy.grok.com/v1/billing?format=credits)
@@ -591,6 +592,7 @@ final class QuotaStore: ObservableObject {
         st.statusNote = snapshot.statusNote
         st.lastUpdatedAt = Date()
         st.lastError = nil
+        st.loginExpired = nil
         records[key]?.state = st
 
         if let detectedPlan = snapshot.detectedPlanLabel, !detectedPlan.isEmpty {

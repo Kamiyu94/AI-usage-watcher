@@ -29,10 +29,28 @@ enum CLIFetchers {
 
     // MARK: - Subprocess Helper
 
+    private final class PipeReader: @unchecked Sendable {
+        private let group = DispatchGroup()
+        private var data = Data()
+
+        func start(_ handle: FileHandle) {
+            group.enter()
+            DispatchQueue.global(qos: .utility).async {
+                self.data = handle.readDataToEndOfFile()
+                self.group.leave()
+            }
+        }
+
+        func result() -> Data {
+            group.wait()
+            return data
+        }
+    }
+
     static func runCommand(
         executableURL: URL,
         arguments: [String],
-        timeoutSeconds: TimeInterval = 8.0, profileHome: URL? = nil
+        timeoutSeconds: TimeInterval = 8.0, profileHome: URL? = nil, checkAgy: Bool = false
     ) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -68,7 +86,8 @@ enum CLIFetchers {
                 let stdoutPipe = Pipe()
                 let stderrPipe = Pipe()
                 process.standardOutput = stdoutPipe
-                process.standardError = profileHome == nil ? stderrPipe : FileHandle.nullDevice
+                let captureError = profileHome == nil || checkAgy
+                process.standardError = captureError ? stderrPipe : FileHandle.nullDevice
 
                 let lock = NSLock()
                 var didResume = false
@@ -95,19 +114,22 @@ enum CLIFetchers {
                 }
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutWorkItem)
 
+                // A crash dump can fill stderr while the caller is waiting for stdout to close.
+                let errors = PipeReader()
+                if captureError { errors.start(stderrPipe.fileHandleForReading) }
                 let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                let errData = profileHome == nil ? stderrPipe.fileHandleForReading.readDataToEndOfFile() : Data()
+                let errData = errors.result()
                 process.waitUntilExit()
                 timeoutWorkItem.cancel()
-
-                let outStr = String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let errStr = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-
-                if process.terminationStatus == 0 || (profileHome == nil && !outStr.isEmpty) {
+                let outStr = String(decoding: outData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                let errStr = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                if checkAgy && process.terminationStatus != 0 {
+                    resumeOnce(.failure(agyFailure(status: process.terminationStatus,
+                        signalled: process.terminationReason == .uncaughtSignal, output: errStr + " " + outStr)))
+                } else if process.terminationStatus == 0 || (profileHome == nil && !outStr.isEmpty) {
                     resumeOnce(.success(outStr))
                 } else {
-                    let msg = errStr.isEmpty ? "Exit code \(process.terminationStatus)" : errStr
-                    resumeOnce(.failure(FetchError.commandFailed(msg)))
+                    resumeOnce(.failure(FetchError.commandFailed(errStr.isEmpty ? "Exit code \(process.terminationStatus)" : errStr)))
                 }
             }
         }
@@ -141,35 +163,59 @@ enum CLIFetchers {
         _ = try await runCommand(executableURL: exe, arguments: ["login"], timeoutSeconds: 180, profileHome: home)
     }
 
+    static func agyFailure(status: Int32, signalled: Bool, output: String) -> FetchError {
+        let text = output.lowercased()
+        if signalled || text.contains("sigabrt") || text.contains("panic:") {
+            return .commandFailed("Antigravity CLI 異常中止（代碼 \(status)）")
+        }
+        if ["not logged in", "please run agy login", "unauthenticated", "invalid_grant",
+            "login required", "not signed in"].contains(where: text.contains) {
+            return .notAuthenticated("Antigravity 尚未登入或授權已過期，請重新登入")
+        }
+        if text.contains("deadline exceeded") || text.contains("timed out") {
+            return .commandFailed("Antigravity 連線逾時")
+        }
+        return .commandFailed("Antigravity CLI 執行失敗（代碼 \(status)）")
+    }
+
+    static func retryAgy<T>(
+        sleep: (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) },
+        request: () async throws -> T
+    ) async throws -> T {
+        let delays: [UInt64] = [3, 10]
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            do { return try await request() }
+            catch FetchError.commandFailed(let reason) {
+                guard attempt < delays.count else {
+                    throw FetchError.commandFailed(reason + "（已重試 2 次）")
+                }
+                try await sleep(delays[attempt] * 1_000_000_000)
+                attempt += 1
+            }
+        }
+    }
+
     static func fetchAntigravityUsage(profileHome: URL? = nil) async throws -> AntigravityCombinedResult {
-        if let profileHome {
-            guard let exe = findAgyExecutable(), FileManager.default.fileExists(atPath: profileHome.path) else {
-                throw FetchError.notAuthenticated("請使用此帳號的 Google 登入")
+        guard let exe = findAgyExecutable() else {
+            throw FetchError.binaryNotFound("找不到 Antigravity CLI（agy）")
+        }
+        if let profileHome, !FileManager.default.fileExists(atPath: profileHome.path) {
+            throw FetchError.notAuthenticated("請使用此帳號的 Google 登入")
+        }
+        return try await retryAgy {
+            if profileHome != nil {
+                _ = try await runCommand(executableURL: exe, arguments: ["login", "--status"],
+                    timeoutSeconds: 20, profileHome: profileHome, checkAgy: true)
             }
-            do {
-                _ = try await runCommand(executableURL: exe, arguments: ["login", "--status"], profileHome: profileHome)
-            } catch {
-                throw FetchError.notAuthenticated("此帳號尚未登入或授權已過期")
-            }
+            let output = try await runCommand(executableURL: exe, arguments: ["usage", "--json"],
+                timeoutSeconds: 20, profileHome: profileHome, checkAgy: true)
+            return try parseAgyUsage(output, isolated: profileHome != nil)
         }
-        let exeURL: URL
-        let args: [String]
-        if let found = findAgyExecutable() {
-            exeURL = found
-            args = ["usage", "--json"]
-        } else {
-            // Try via /usr/bin/env agy
-            exeURL = URL(fileURLWithPath: "/usr/bin/env")
-            args = ["agy", "usage", "--json"]
-        }
+    }
 
-        let rawOutput: String
-        do {
-            rawOutput = try await runCommand(executableURL: exeURL, arguments: args, timeoutSeconds: 10.0, profileHome: profileHome)
-        } catch {
-            throw FetchError.binaryNotFound("找不到 agy CLI 或尚未登入 Antigravity CLI (\(error.localizedDescription))")
-        }
-
+    static func parseAgyUsage(_ rawOutput: String, isolated: Bool) throws -> AntigravityCombinedResult {
         guard let jsonStart = rawOutput.firstIndex(of: "{"),
               let jsonEnd = rawOutput.lastIndex(of: "}") else {
             throw FetchError.invalidResponse("agy usage --json 未回傳有效 JSON")
@@ -178,6 +224,11 @@ enum CLIFetchers {
         guard let data = jsonSlice.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw FetchError.invalidResponse("無法解析 agy usage JSON")
+        }
+
+        if root["error"] != nil && !(root["error"] is NSNull) ||
+            ["error", "failed", "failure"].contains((root["status"] as? String)?.lowercased() ?? "") {
+            throw agyFailure(status: 0, signalled: false, output: rawOutput)
         }
 
         // Navigate command.data.groups or data.groups or groups
@@ -192,7 +243,7 @@ enum CLIFetchers {
         } else if let g = root["groups"] as? [[String: Any]] {
             groups = g
         } else {
-            if profileHome != nil { throw FetchError.invalidResponse("此帳號未回傳額度群組") }
+            if isolated { throw FetchError.invalidResponse("此帳號未回傳額度群組") }
             // Workspace Team / PAYG accounts sometimes return informational summary text
             let summary = (root["summary"] as? String)
                 ?? ((root["command"] as? [String: Any])?["message"] as? String)
@@ -270,7 +321,7 @@ enum CLIFetchers {
             throw FetchError.invalidResponse("agy usage 未包含額度群組資料")
         }
 
-        if profileHome != nil && first.shortBucket == nil && first.longBucket == nil {
+        if isolated && first.shortBucket == nil && first.longBucket == nil {
             throw FetchError.invalidResponse("此帳號未回傳可用的額度")
         }
         let primary = first.shortBucket ?? first.longBucket ?? QuotaBucket(
